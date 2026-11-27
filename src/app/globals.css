@@ -274,6 +274,9 @@ main {
   padding: 24px 28px;
   border-right: 1px solid var(--line);
 }
+.metrics.with-next-day {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
 .metric:last-child {
   border: 0;
 }
@@ -451,7 +454,6 @@ h2 {
   position: absolute;
   inset: 0;
   display: flex;
-  gap: clamp(1px, 0.5vw, 8px);
   padding: 0 4px;
 }
 .bar-column {
@@ -460,7 +462,7 @@ h2 {
   background: transparent;
   position: relative;
   padding: 0;
-  min-width: 2px;
+  min-width: 0;
   display: flex;
   align-items: end;
   justify-content: center;
@@ -475,15 +477,9 @@ h2 {
 }
 .bar-column:hover .bar-fill,
 .bar-column:focus-visible .bar-fill {
-  background: var(--accent);
+  filter: brightness(0.9);
 }
 .bar-empty {
-  display: none;
-}
-.missing .bar-fill {
-  display: none;
-}
-.missing .bar-empty {
   display: block;
   width: 3px;
   height: 3px;
@@ -519,6 +515,11 @@ h2 {
   height: 6px;
   border-radius: 2px;
   background: var(--accent);
+}
+.legend-dot.insomnia-hatch {
+  width: 14px;
+  height: 10px;
+  vertical-align: middle;
 }
 .period-stats {
   display: grid;
@@ -580,6 +581,11 @@ h2 {
 .record-symbol.nap {
   background: #fcf4e8;
   color: #c89b61;
+}
+.record-symbol.insomnia,
+.type-tag.insomnia {
+  background: #f4edf1;
+  color: #865b74;
 }
 .record-symbol.unspecified {
   color: #979bb2;
@@ -838,13 +844,12 @@ footer i {
   background: #a5aabd;
 }
 .sleep-block.running-block {
-  background: repeating-linear-gradient(
-    135deg,
-    #9c95d7,
-    #9c95d7 6px,
-    #b7b1e5 6px,
-    #b7b1e5 12px
-  );
+  outline: 1px dashed #514a72;
+  outline-offset: -2px;
+}
+.insomnia-hatch {
+  background: repeating-linear-gradient(135deg, #eedfe7 0 4px, #b88ea5 4px 6px);
+  color: #492e42;
 }
 .editor {
   border: 1px solid var(--line);
@@ -1052,7 +1057,8 @@ textarea {
   .intro-actions > .button {
     flex: 1;
   }
-  .metrics {
+  .metrics,
+  .metrics.with-next-day {
     grid-template-columns: 1fr 1fr;
     margin-bottom: 18px;
   }
@@ -1070,6 +1076,15 @@ textarea {
   }
   .primary .metric-value {
     font-size: 34px;
+  }
+  .with-next-day .metric.primary {
+    grid-column: auto;
+  }
+  .with-next-day .metric:first-child {
+    border-right: 1px solid var(--line);
+  }
+  .with-next-day .primary .metric-value {
+    font-size: 25px;
   }
   .metric-help {
     font-size: 9px;

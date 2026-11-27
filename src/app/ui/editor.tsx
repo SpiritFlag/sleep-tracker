@@ -11,6 +11,28 @@ import {
 } from "@/lib/sleep";
 import type { Mutation } from "@/lib/store";
 export type EditorState = { session?: Session; finish?: boolean; day?: string };
+
+function initialTimes({ session, finish, day }: EditorState) {
+  const now = Date.now();
+  const current = localInput(now);
+  if (session) {
+    return {
+      start: localInput(session.start),
+      end: session.end ? localInput(session.end) : finish ? current : "",
+    };
+  }
+  if (!day) return { start: localInput(now - 8 * 3600000), end: current };
+
+  const today = current.slice(0, 10);
+  if (day > today && day === attributedDate(new Date(now).toISOString())) {
+    const noon = `${today}T12:00`;
+    const hourAgo = localInput(now - 3600000);
+    const start = hourAgo > noon ? hourAgo : noon;
+    return { start, end: current > start ? current : "" };
+  }
+  return { start: `${day}T02:00`, end: `${day}T08:00` };
+}
+
 export default function Editor({
   state,
   close,
@@ -22,25 +44,14 @@ export default function Editor({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [id] = useState(() => state.session?.id ?? crypto.randomUUID());
-  const [start, setStart] = useState(
-    state.session
-      ? localInput(state.session.start)
-      : state.day
-        ? `${state.day}T02:00`
-        : localInput(Date.now() - 8 * 3600000),
-  );
-  const [end, setEnd] = useState(
-    state.session?.end
-      ? localInput(state.session.end)
-      : state.session && !state.finish
-        ? ""
-        : state.day
-          ? `${state.day}T08:00`
-          : localInput(),
-  );
+  const [times, setTimes] = useState(() => initialTimes(state));
+  const { start, end } = times;
   const [type, setType] = useState<SleepType>(
     state.session?.type ?? "unspecified",
   );
+  const insomnia = type === "insomnia";
+  const endRequired =
+    insomnia || !state.session || !!state.finish || !!state.session.end;
   const [note, setNote] = useState(state.session?.note ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -69,11 +80,10 @@ export default function Editor({
         type,
         note,
       };
-      if (
-        (!state.session || state.finish || state.session.end) &&
-        !fields.end
-      ) {
-        setError("기상 시각을 입력해 주세요.");
+      if (endRequired && !fields.end) {
+        setError(
+          insomnia ? "일어난 시각을 입력해 주세요." : "기상 시각을 입력해 주세요.",
+        );
         return;
       }
       setBusy(true);
@@ -123,26 +133,26 @@ export default function Editor({
         </div>
         <p className="muted">
           {state.finish
-            ? "실제로 잠들고 깨어난 시각으로 조정할 수 있어요."
+            ? "시각을 확인하고, 잠들지 못했다면 기록 유형에서 불면을 선택해 주세요."
             : "기억나는 시간을 적어 주세요. 나중에 수정할 수 있어요."}
         </p>
         <div className="form-grid">
           <label>
-            취침 시각 <span>KST</span>
+            {insomnia ? "잠을 청한 시각" : "취침 시각"} <span>KST</span>
             <input
               type="datetime-local"
               value={start}
-              onChange={(e) => setStart(e.target.value)}
+              onChange={(e) => setTimes({ ...times, start: e.target.value })}
               required
             />
           </label>
           <label>
-            기상 시각 <span>KST</span>
+            {insomnia ? "일어난 시각" : "기상 시각"} <span>KST</span>
             <input
               type="datetime-local"
               value={end}
-              onChange={(e) => setEnd(e.target.value)}
-              required={!state.session || state.finish || !!state.session.end}
+              onChange={(e) => setTimes({ ...times, end: e.target.value })}
+              required={endRequired}
             />
           </label>
         </div>
@@ -152,17 +162,19 @@ export default function Editor({
           </span>
           <span>
             {elapsed !== null && elapsed > 0
-              ? formatDuration(elapsed)
+              ? `${insomnia ? "시도 시간 " : ""}${formatDuration(elapsed)}`
               : end
                 ? "시간을 확인해 주세요"
-                : "진행 중"}
+                : endRequired
+                  ? "종료 시각을 입력해 주세요"
+                  : "진행 중"}
           </span>
         </div>
         <p className="field-help">
-          취침 시각이 정오 12시부터면 다음 날에 귀속해요.
+          시작 시각이 정오 12시부터면 다음 날에 귀속해요.
         </p>
         <label>
-          수면 유형 <span>선택 사항</span>
+          기록 유형 <span>선택 사항</span>
           <select
             value={type}
             onChange={(e) => setType(e.target.value as SleepType)}
@@ -174,6 +186,11 @@ export default function Editor({
             ))}
           </select>
         </label>
+        {insomnia && (
+          <p className="field-help">
+            잠을 청했지만 잠들지 못하고 일어난 구간이에요. 수면시간 합계에서 제외해요.
+          </p>
+        )}
         <label>
           메모 <span>선택 사항</span>
           <textarea

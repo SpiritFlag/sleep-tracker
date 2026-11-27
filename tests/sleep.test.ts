@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import {
   addDays,
   attributedDate,
+  dailyTotals,
   duration,
   localInput,
   overlaps,
   parseLocal,
   stats,
-  totals,
   type Session,
 } from "../src/lib/sleep";
 const at = (value: string) => parseLocal(value);
@@ -45,8 +45,8 @@ for (const [start, day] of [
 test("original times preserved and full duration belongs to start attribution", () => {
   const s = sleep("2026-10-30T11:00", "2026-10-31T14:00");
   assert.equal(duration(s), 27 * 3600000);
-  assert.equal(totals([s]).get("2026-10-30"), 27 * 3600000);
-  assert.equal(totals([s]).size, 1);
+  assert.equal(dailyTotals([s]).get("2026-10-30")?.sleep, 27 * 3600000);
+  assert.equal(dailyTotals([s]).size, 1);
 });
 test("split sleep totals and both averages use day totals, not session average", () => {
   const rows = [
@@ -70,6 +70,34 @@ test("ongoing and trashed sessions never affect stats", () => {
   ];
   assert.equal(stats(rows, "2026-10-24", "2026-10-30").count, 0);
   assert.equal(stats(rows, "2026-10-24", "2026-10-30").recordedAverage, null);
+});
+test("insomnia keeps its attempted interval and recorded day but adds no sleep", () => {
+  const hour = 3_600_000;
+  const rows = [
+    sleep("2026-10-29T23:00", "2026-10-30T01:00", { type: "insomnia" }),
+    sleep("2026-10-30T01:00", "2026-10-30T02:00", { type: "night" }),
+    sleep("2026-10-30T12:00", "2026-10-30T15:00", { type: "insomnia" }),
+    sleep("2026-10-31T12:00", "2026-10-31T16:00", {
+      type: "insomnia",
+      deletedAt: at("2026-10-31T17:00"),
+    }),
+  ];
+  assert.equal(duration(rows[0]), 2 * hour);
+  const days = dailyTotals(rows);
+  assert.deepEqual(days.get("2026-10-30"), { sleep: hour, insomnia: 2 * hour });
+  assert.deepEqual(days.get("2026-10-31"), { sleep: 0, insomnia: 3 * hour });
+  assert.equal(days.has("2026-11-01"), false);
+  assert.deepEqual(stats(rows, "2026-10-30", "2026-11-01"), {
+    sum: hour,
+    count: 1,
+    recordedDays: 2,
+    calendarDays: 3,
+    recordedAverage: hour / 2,
+    calendarAverage: hour / 3,
+    longest: hour,
+    longestDay: hour,
+  });
+  assert.equal(stats(rows, "2026-10-31", "2026-10-31").recordedAverage, 0);
 });
 test("adjacent ranges allowed; overlaps and open intervals detected", () => {
   const a = sleep("2026-10-30T01:00", "2026-10-30T08:00");

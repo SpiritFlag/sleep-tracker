@@ -2,11 +2,11 @@
 import {
   addDays,
   DAY,
+  dailyTotals,
   formatDateTime,
   formatDuration,
   formatTime,
-  duration,
-  totals,
+  TYPES,
   type Session,
 } from "@/lib/sleep";
 export function Trend({
@@ -20,7 +20,7 @@ export function Trend({
   to: string;
   select: (day: string) => void;
 }) {
-  const data = totals(sessions);
+  const data = dailyTotals(sessions);
   const span = Math.max(
     1,
     Math.round((Date.parse(to) - Date.parse(from)) / DAY) + 1,
@@ -30,35 +30,38 @@ export function Trend({
   const bars: {
     day: string;
     end: string;
-    total: number;
+    sleep: number;
+    insomnia: number;
     recorded: number;
-    count: number;
   }[] = [];
   for (let offset = 0; offset < span; offset += bucket) {
     const day = addDays(from, offset),
       end = addDays(from, Math.min(span - 1, offset + bucket - 1));
-    let total = 0,
+    let sleep = 0,
+      insomnia = 0,
       recorded = 0;
     for (let n = offset; n < Math.min(span, offset + bucket); n++) {
       const v = data.get(addDays(from, n));
-      if (v !== undefined) {
-        total += v;
+      if (v) {
+        sleep += v.sleep;
+        insomnia += v.insomnia;
         recorded++;
       }
     }
     bars.push({
       day,
       end,
-      total,
+      sleep: recorded ? sleep / recorded : 0,
+      insomnia: recorded ? insomnia / recorded : 0,
       recorded,
-      count: Math.min(bucket, span - offset),
     });
   }
-  const values = bars.map((b) => (b.recorded ? b.total / b.recorded : 0));
+  const peak = Math.max(0, ...bars.map((b) => Math.max(b.sleep, b.insomnia)));
   const maxHours = Math.max(
     12,
-    Math.ceil(Math.max(0, ...values) / 3600000 / 4) * 4,
+    Math.ceil(peak / 3600000 / 4) * 4,
   );
+  const height = (ms: number) => `${(ms / (maxHours * 3600000)) * 100}%`;
   return (
     <div>
       <div className="chart-layout">
@@ -75,24 +78,30 @@ export function Trend({
               <i key={v} />
             ))}
           </div>
-          <div className="bars">
-            {bars.map((b, i) => (
-              <button
-                key={b.day}
-                className={`bar-column ${b.recorded ? "" : "missing"}`}
-                onClick={() => select(b.day)}
-                aria-label={`${b.day}${bucket > 1 ? `부터 ${b.end}까지 기록일 평균` : ""}: ${b.recorded ? formatDuration(values[i]) : "기록 없음"}`}
-                title={`${b.day}${bucket > 1 ? ` ~ ${b.end} · 기록일 평균` : ""}\n${b.recorded ? formatDuration(values[i]) : "기록 없음"}`}
-              >
-                <span
-                  className="bar-fill"
-                  style={{
-                    height: `${(values[i] / (maxHours * 3600000)) * 100}%`,
-                  }}
-                />
-                <span className="bar-empty" />
-              </button>
-            ))}
+          <div className="bars" style={{ gap: `min(8px, ${30 / bars.length}%)` }}>
+            {bars.map((b) => {
+              const period = bucket > 1 ? `${b.day} ~ ${b.end} · 기록일 평균` : b.day;
+              const amount = b.recorded
+                ? `수면 ${formatDuration(b.sleep)}${b.insomnia ? ` · 불면 ${formatDuration(b.insomnia)}` : ""}`
+                : "기록 없음";
+              return (
+                <button
+                  key={b.day}
+                  className="bar-column"
+                  onClick={() => select(b.day)}
+                  aria-label={`${period}, ${amount}`}
+                  title={`${period}\n${amount}`}
+                >
+                  {b.sleep > 0 && (
+                    <span className="bar-fill" style={{ height: height(b.sleep) }} />
+                  )}
+                  {b.insomnia > 0 && (
+                    <span className="bar-fill insomnia-hatch" style={{ height: height(b.insomnia) }} />
+                  )}
+                  {!b.recorded && <span className="bar-empty" />}
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -101,10 +110,9 @@ export function Trend({
         <span>{to.replaceAll("-", ".")}</span>
       </div>
       <p className="field-help chart-help">
-        <i className="legend-dot" />{" "}
-        {bucket > 1
-          ? `${bucket}일 단위 · 막대는 기록한 날의 평균`
-          : "귀속일별 총 수면시간"}
+        <i className="legend-dot" /> 수면시간
+        <i className="legend-dot insomnia-hatch" /> 불면 시도 시간
+        {bucket > 1 && ` · ${bucket}일 단위 기록일 평균`}
         <span>점은 기록 없는 날 · 막대를 누르면 기록 확인</span>
       </p>
     </div>
@@ -141,8 +149,7 @@ export function Timeline({
   return (
     <>
       <p className="muted small">
-        실제 잠든 구간을 한국 시간으로 표시해요. 자정을 넘긴 구간은 다음 행으로
-        이어져요.
+        한국 시간 기준으로 자정을 넘긴 구간은 다음 행으로 이어져요.
       </p>
       <div className="timeline-scroll">
         <div className="timeline">
@@ -172,14 +179,14 @@ export function Timeline({
                   return (
                     <button
                       key={s.id}
-                      className={`sleep-block ${s.type} ${s.end ? "" : "running-block"}`}
+                      className={`sleep-block ${s.type}${s.type === "insomnia" ? " insomnia-hatch" : ""}${s.end ? "" : " running-block"}`}
                       onClick={() => edit(s)}
                       style={{
                         left: `${((start - row.start) / DAY) * 100}%`,
                         width: `${Math.max(0.2, ((end - start) / DAY) * 100)}%`,
                       }}
-                      title={`${formatDateTime(s.start)} → ${s.end ? formatDateTime(s.end) : "진행 중"}\n${s.note}`}
-                      aria-label={`${formatDateTime(s.start)}부터 ${s.end ? formatDateTime(s.end) : "진행 중"}, 기록 수정`}
+                      title={`${TYPES[s.type]} · ${formatDateTime(s.start)} → ${s.end ? formatDateTime(s.end) : "진행 중"}\n${s.note}`}
+                      aria-label={`${TYPES[s.type]}, ${formatDateTime(s.start)}부터 ${s.end ? formatDateTime(s.end) : "진행 중"}, 기록 수정`}
                     >
                       <span>
                         {formatTime(s.start)}
@@ -197,6 +204,7 @@ export function Timeline({
         <div className="empty compact">이 기간에 수면 기록이 없어요.</div>
       )}
       <p className="field-help">
+        <i className="legend-dot insomnia-hatch" /> 빗금은 잠들지 못한 구간이에요.{" "}
         타임라인의 날짜는 실제 날짜예요. 통계와 캘린더의 귀속일과 다를 수
         있어요.
       </p>

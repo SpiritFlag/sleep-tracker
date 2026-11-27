@@ -2,9 +2,9 @@
 import {
   addDays,
   attributedDate,
+  dailyTotals,
   dateKey,
   formatDuration,
-  totals,
   type Session,
 } from "@/lib/sleep";
 export default function Calendar({
@@ -25,7 +25,7 @@ export default function Calendar({
   const next = new Date(`${first}T00:00:00Z`);
   next.setUTCMonth(next.getUTCMonth() + 1);
   const count = new Date(next.getTime() - 86400000).getUTCDate();
-  const data = totals(sessions),
+  const data = dailyTotals(sessions),
     today = dateKey();
   function move(n: number) {
     const d = new Date(`${first}T00:00:00Z`);
@@ -84,7 +84,7 @@ export default function Calendar({
               key={day}
               onClick={() => select(day)}
               className={`calendar-day ${selected === day ? "selected" : ""} ${today === day ? "today" : ""}`}
-              aria-label={`${day}: ${value !== undefined ? formatDuration(value) : "기록 없음"}${running ? ", 진행 중 수면" : ""}`}
+              aria-label={`${day}: ${value ? `수면 ${formatDuration(value.sleep)}` : "완료 기록 없음"}${value?.insomnia ? `, 불면 ${formatDuration(value.insomnia)}` : ""}${running ? ", 진행 중 수면" : ""}`}
               aria-pressed={selected === day}
             >
               <span className="day-number">
@@ -92,8 +92,9 @@ export default function Calendar({
                 {today === day && <i />}
               </span>
               <strong>
-                {value !== undefined ? formatDuration(value) : "—"}
+                {value ? formatDuration(value.sleep) : "—"}
               </strong>
+              {!!value?.insomnia && <small>불면</small>}
               {running && <small>진행 중</small>}
             </button>
           );

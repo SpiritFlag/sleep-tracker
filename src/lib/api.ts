@@ -4,7 +4,7 @@ import { mutate, readSessions, type Database, type Mutation } from "./store";
 const fields = {
   start: z.string().datetime({ offset: true }),
   end: z.string().datetime({ offset: true }).nullable(),
-  type: z.enum(["unspecified", "night", "nap"]),
+  type: z.enum(["unspecified", "night", "nap", "insomnia"]),
   note: z.string().max(10000),
 };
 const base = { id: z.string().uuid() };
@@ -26,6 +26,8 @@ export function validateMutation(value: unknown, now = Date.now()): Mutation {
   if (input.action === "create" || input.action === "update") {
     const start = Date.parse(input.start),
       end = input.end ? Date.parse(input.end) : null;
+    if (input.type === "insomnia" && end === null)
+      throw new Error("insomnia-end-required");
     if (
       start < Date.parse("1970-01-01T00:00:00Z") ||
       start > now ||
@@ -70,7 +72,9 @@ export async function handle(
     let input: Mutation;
     try {
       input = validateMutation(JSON.parse(raw));
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && error.message === "insomnia-end-required")
+        return json({ error: "불면은 수면 시도를 마친 시각을 입력해 주세요." }, 400);
       return json(
         {
           error:
@@ -87,7 +91,7 @@ export async function handle(
       return json(
         {
           error:
-            "다른 수면과 시간이 겹치거나 이미 저장된 기록이에요. 진행 중 수면은 한 번에 하나만 둘 수 있어요.",
+            "다른 기록과 시간이 겹치거나 이미 저장된 기록이에요. 진행 중 수면은 한 번에 하나만 둘 수 있어요.",
         },
         409,
       );

@@ -56,6 +56,8 @@ export default function Dashboard({
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [limit, setLimit] = useState(10);
   const today = dateKey(now);
+  const rangeEnd = tab === "dashboard" ? attributedDate(now) : today;
+  const dailySummaryDates = rangeEnd === today ? [today] : [today, rangeEnd];
   const active = useMemo(
     () => sessions.filter((s) => !s.deletedAt),
     [sessions],
@@ -68,15 +70,16 @@ export default function Dashboard({
   );
   const latest = active.reduce(
     (d, s) => (attributedDate(s.start) > d ? attributedDate(s.start) : d),
-    today,
+    rangeEnd,
   );
   const from =
     preset === "custom"
       ? customFrom
       : preset === "all"
         ? earliest
-        : addDays(today, 1 - Number(preset));
-  const to = preset === "custom" ? customTo : preset === "all" ? latest : today;
+        : addDays(rangeEnd, 1 - Number(preset));
+  const to =
+    preset === "custom" ? customTo : preset === "all" ? latest : rangeEnd;
   const validRange =
     !!from && !!to && from <= to && from >= "1970-01-01" && to <= "2100-12-31";
   const period = stats(
@@ -84,9 +87,8 @@ export default function Dashboard({
     validRange ? from : today,
     validRange ? to : today,
   );
-  const week = stats(active, addDays(today, -6), today),
-    monthly = stats(active, addDays(today, -29), today);
-  const dayStats = stats(active, today, today);
+  const week = stats(active, addDays(rangeEnd, -6), rangeEnd),
+    monthly = stats(active, addDays(rangeEnd, -29), rangeEnd);
   const effectiveDay = selected ?? (tab === "calendar" ? today : null);
   const visible =
     tab === "trash"
@@ -309,25 +311,36 @@ export default function Dashboard({
           </section>
         )}
         {tab !== "cpap" && (
-          <section className="metrics" aria-label="수면 요약">
-            <article className="metric primary">
-              <p className="metric-label">
-                오늘의 총 수면시간{" "}
-                <span>{today.slice(5).replace("-", "/")}</span>
-              </p>
-              <div className="metric-value">
-                {!loaded
-                  ? "—"
-                  : dayStats.count
-                    ? formatDuration(dayStats.sum)
-                    : "—"}
-              </div>
-              <p className="metric-help">
-                {dayStats.count
-                  ? `${dayStats.count}개 완료 세션 · 귀속일 기준`
-                  : "오늘에 귀속된 완료 기록이 없어요"}
-              </p>
-            </article>
+          <section
+            className={
+              dailySummaryDates.length === 2 ? "metrics with-next-day" : "metrics"
+            }
+            aria-label="수면 요약"
+          >
+            {dailySummaryDates.map((day) => {
+              const dayStats = stats(active, day, day);
+              const label = day === today ? "오늘" : "내일";
+              return (
+                <article key={day} className="metric primary">
+                  <p className="metric-label">
+                    {label} 귀속 수면시간{" "}
+                    <span>{day.slice(5).replace("-", "/")}</span>
+                  </p>
+                  <div className="metric-value">
+                    {loaded && dayStats.recordedDays
+                      ? formatDuration(dayStats.sum)
+                      : "—"}
+                  </div>
+                  <p className="metric-help">
+                    {loaded && (dayStats.count
+                      ? `완료된 수면 ${dayStats.count}회`
+                      : dayStats.recordedDays
+                        ? "불면만 기록한 날"
+                        : `${label}에 귀속된 완료 기록이 없어요`)}
+                  </p>
+                </article>
+              );
+            })}
             <article className="metric">
               <p className="metric-label">
                 최근 7일 평균 <span>7 DAYS</span>
@@ -461,7 +474,7 @@ export default function Dashboard({
                 </div>
                 <span className="quiet-tag">완료 기록 · KST</span>
               </div>
-              {loaded && period.count > 0 ? (
+              {loaded && period.recordedDays > 0 ? (
                 <Trend sessions={active} from={from} to={to} select={select} />
               ) : (
                 <div className="empty">
@@ -487,7 +500,7 @@ export default function Dashboard({
             <section className="period-stats" aria-label="선택 기간 통계">
               {[
                 ["총 수면시간", formatDuration(period.sum)],
-                ["완료 세션", `${period.count}개`],
+                ["완료된 수면", `${period.count}회`],
                 ["기록한 날", `${period.recordedDays}일`],
                 [
                   "최장 세션",
@@ -495,7 +508,7 @@ export default function Dashboard({
                 ],
                 [
                   "하루 최장 합계",
-                  period.count ? formatDuration(period.longestDay) : "—",
+                  period.recordedDays ? formatDuration(period.longestDay) : "—",
                 ],
               ].map(([label, value]) => (
                 <div key={label}>
@@ -511,7 +524,7 @@ export default function Dashboard({
             <div className="section-head">
               <div>
                 <p className="eyebrow">WHEN SLEEP HAPPENED</p>
-                <h2>잠든 시간의 지도</h2>
+                <h2>수면과 불면 타임라인</h2>
               </div>
               <span className="quiet-tag">실제 시각 · KST</span>
             </div>
@@ -592,8 +605,13 @@ export default function Dashboard({
                 .slice(0, limit)
                 .map((s) => (
                   <article className="record" key={s.id}>
-                    <div className={`record-symbol ${s.type}`}>
-                      {s.type === "nap" ? "☀" : "☾"}
+                    <div
+                      className={`record-symbol ${s.type}`}
+                      aria-hidden="true"
+                    >
+                      {s.type === "insomnia"
+                        ? "◌"
+                        : s.type === "nap" ? "☀" : "☾"}
                     </div>
                     <div className="record-body">
                       <div className="record-top">
@@ -609,6 +627,7 @@ export default function Dashboard({
                       <div className="record-meta">
                         <span>{attributedDate(s.start)} 귀속</span>
                         <span>
+                          {s.type === "insomnia" && "시도 시간 "}
                           {s.end
                             ? formatDuration(duration(s))
                             : "완료 전 통계 제외"}

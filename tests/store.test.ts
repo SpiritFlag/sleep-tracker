@@ -8,6 +8,49 @@ import {
   type Database,
   type Mutation,
 } from "../src/lib/store";
+test("insomnia migration preserves older records and accepts only ended attempts", async () => {
+  const pg = new PGlite();
+  const db = pg as unknown as Database;
+  try {
+    await pg.exec(
+      await readFile(new URL("../db/001-initial.sql", import.meta.url), "utf8"),
+    );
+    const running = {
+      action: "create",
+      id: crypto.randomUUID(),
+      start: "2026-10-30T23:00:00+09:00",
+      end: null,
+      type: "unspecified",
+      note: "original",
+    } as const;
+    await mutate(running, db);
+    const migration = await readFile(
+      new URL("../db/003-insomnia.sql", import.meta.url),
+      "utf8",
+    );
+    await pg.exec(migration);
+    await pg.exec(migration);
+    const [original] = await readSessions(db);
+    assert.equal(original.type, "unspecified");
+    assert.equal(original.note, "original");
+    const edit = {
+      ...running,
+      action: "update",
+      type: "insomnia",
+      version: original.version,
+    } as const;
+    await assert.rejects(() => mutate(edit, db), { code: "23514" });
+    await mutate({ ...edit, end: "2026-10-30T23:30:00+09:00" }, db);
+    assert.equal((await readSessions(db))[0].type, "insomnia");
+    await assert.rejects(
+      () => mutate({ ...running, id: crypto.randomUUID(), type: "night" }, db),
+      { code: "23P01" },
+    );
+  } finally {
+    await pg.close();
+  }
+});
+
 test("Postgres enforces overlaps, single ongoing sleep, restoration and optimistic updates", async () => {
   const pg = new PGlite();
   const db = pg as unknown as Database;

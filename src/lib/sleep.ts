@@ -4,6 +4,7 @@ export const TYPES = {
   unspecified: "미지정",
   night: "밤잠",
   nap: "낮잠",
+  insomnia: "불면",
 } as const;
 export type SleepType = keyof typeof TYPES;
 export interface Session {
@@ -34,7 +35,7 @@ export function addDays(day: string, count: number) {
     .toISOString()
     .slice(0, 10);
 }
-export function attributedDate(start: string) {
+export function attributedDate(start: string | number) {
   const time = new Date(start).getTime() + KST;
   return new Date(time + (new Date(time).getUTCHours() >= 12 ? DAY : 0))
     .toISOString()
@@ -55,12 +56,15 @@ export function formatDateTime(time: string) {
   const local = localInput(time);
   return `${local.slice(5, 10).replace("-", "/")} ${local.slice(11)}`;
 }
-export function totals(sessions: Session[]) {
-  const days = new Map<string, number>();
+export function dailyTotals(sessions: Session[]) {
+  const days = new Map<string, { sleep: number; insomnia: number }>();
   for (const s of sessions) {
     if (!s.end || s.deletedAt) continue;
     const day = attributedDate(s.start);
-    days.set(day, (days.get(day) ?? 0) + duration(s));
+    const total = days.get(day) ?? { sleep: 0, insomnia: 0 };
+    if (s.type === "insomnia") total.insomnia += duration(s);
+    else total.sleep += duration(s);
+    days.set(day, total);
   }
   return days;
 }
@@ -72,21 +76,22 @@ export function stats(sessions: Session[], from: string, to: string) {
       attributedDate(s.start) >= from &&
       attributedDate(s.start) <= to,
   );
-  const days = totals(rows);
-  const sum = rows.reduce((v, s) => v + duration(s), 0);
+  const sleepRows = rows.filter((s) => s.type !== "insomnia");
+  const dayValues = Array.from(dailyTotals(rows).values(), (day) => day.sleep);
+  const sum = dayValues.reduce((total, day) => total + day, 0);
   const calendarDays = Math.max(
     1,
     Math.round((Date.parse(to) - Date.parse(from)) / DAY) + 1,
   );
   return {
     sum,
-    count: rows.length,
-    recordedDays: days.size,
+    count: sleepRows.length,
+    recordedDays: dayValues.length,
     calendarDays,
-    recordedAverage: days.size ? sum / days.size : null,
+    recordedAverage: dayValues.length ? sum / dayValues.length : null,
     calendarAverage: sum / calendarDays,
-    longest: rows.reduce((v, s) => Math.max(v, duration(s)), 0),
-    longestDay: Math.max(0, ...days.values()),
+    longest: sleepRows.reduce((v, s) => Math.max(v, duration(s)), 0),
+    longestDay: Math.max(0, ...dayValues),
   };
 }
 export function overlaps(

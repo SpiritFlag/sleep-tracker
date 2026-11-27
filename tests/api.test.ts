@@ -108,6 +108,16 @@ test("mutation validation requires versions and valid finite historical interval
     validateMutation(valid, Date.parse("2026-10-30T00:00:00Z")),
   );
 });
+test("insomnia can be created or reclassified only when the attempt has ended", () => {
+  for (const mutation of [valid, { ...valid, action: "update", version: 1 }]) {
+    const attempt = { ...mutation, type: "insomnia" };
+    assert.deepEqual(validateMutation(attempt), attempt);
+    assert.throws(
+      () => validateMutation({ ...attempt, end: null }),
+      /insomnia-end-required/,
+    );
+  }
+});
 test("DB overlap, stale version and unavailable errors are safe and actionable", async () => {
   for (const [code, status] of [
     ["23P01", 409],
