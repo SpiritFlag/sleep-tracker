@@ -56,11 +56,8 @@ export function Trend({
       recorded,
     });
   }
-  const peak = Math.max(0, ...bars.map((b) => Math.max(b.sleep, b.insomnia)));
-  const maxHours = Math.max(
-    12,
-    Math.ceil(peak / 3600000 / 4) * 4,
-  );
+  const peak = Math.max(0, ...bars.map((b) => b.sleep + b.insomnia));
+  const maxHours = Math.max(12, Math.ceil(peak / 3600000 / 4) * 4);
   const height = (ms: number) => `${(ms / (maxHours * 3600000)) * 100}%`;
   return (
     <div>
@@ -110,8 +107,8 @@ export function Trend({
         <span>{to.replaceAll("-", ".")}</span>
       </div>
       <p className="field-help chart-help">
-        <i className="legend-dot" /> 수면시간
-        <i className="legend-dot insomnia-hatch" /> 불면 시도 시간
+        <i className="legend-dot" /> 실제 수면시간
+        <i className="legend-dot insomnia-hatch" /> 불면 시간
         {bucket > 1 && ` · ${bucket}일 단위 기록일 평균`}
         <span>점은 기록 없는 날 · 막대를 누르면 기록 확인</span>
       </p>

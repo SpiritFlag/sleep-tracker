@@ -56,8 +56,9 @@ export default function Dashboard({
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [limit, setLimit] = useState(10);
   const today = dateKey(now);
-  const rangeEnd = tab === "dashboard" ? attributedDate(now) : today;
-  const dailySummaryDates = rangeEnd === today ? [today] : [today, rangeEnd];
+  const summaryDay = attributedDate(now);
+  const dailySummaryDates = summaryDay === today ? [today] : [today, summaryDay];
+  const rangeEnd = tab === "dashboard" ? summaryDay : today;
   const active = useMemo(
     () => sessions.filter((s) => !s.deletedAt),
     [sessions],
@@ -87,8 +88,8 @@ export default function Dashboard({
     validRange ? from : today,
     validRange ? to : today,
   );
-  const week = stats(active, addDays(rangeEnd, -6), rangeEnd),
-    monthly = stats(active, addDays(rangeEnd, -29), rangeEnd);
+  const week = stats(active, addDays(summaryDay, -6), summaryDay),
+    monthly = stats(active, addDays(summaryDay, -29), summaryDay);
   const effectiveDay = selected ?? (tab === "calendar" ? today : null);
   const visible =
     tab === "trash"
