@@ -1,0 +1,309 @@
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
+import { GET as issuerMetadata } from "../src/app/.well-known/oauth-authorization-server/route";
+import { GET as rootMetadata } from "../src/app/.well-known/oauth-protected-resource/route";
+import { GET as resourceMetadata } from "../src/app/.well-known/oauth-protected-resource/mcp/route";
+import {
+  issuer,
+  mcpConfig,
+  resource,
+  withSleepAuth,
+} from "../src/lib/mcp-auth";
+import { createSleepMcpHandler } from "../src/lib/mcp-server";
+
+const chatGpt = "https://chatgpt.com/oauth/client.json";
+const muse = "MuseTestClient";
+const env = {
+  VERCEL: "1",
+  VERCEL_ENV: "production",
+  NODE_ENV: "production",
+  APP_URL: "https://sleep-tracker.spiritflag.work",
+  CLERK_OAUTH_ALLOWED_CLIENT_IDS: ` ${chatGpt}, ${muse} `,
+  CLERK_SECRET_KEY: "sk_live_fixture",
+  NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_fixture",
+  OWNER_CLERK_USER_ID: "user_Owner",
+  DATABASE_URL: "postgres://fixture.invalid",
+} as const;
+
+function configure(t: TestContext) {
+  const previous = process.env;
+  process.env = { ...previous, ...env };
+  t.after(() => {
+    process.env = previous;
+  });
+}
+
+function token(clientId: string) {
+  return {
+    clientId,
+    subject: env.OWNER_CLERK_USER_ID,
+    scopes: ["profile"],
+    aud: [resource.href],
+    expired: false,
+    revoked: false,
+    expiration: Date.now() / 1000 + 600,
+  };
+}
+
+test("MCP requires the production deployment, owner, live Clerk and two explicit clients", async (t) => {
+  assert.deepEqual(mcpConfig(env)?.ids, new Set([chatGpt, muse]));
+  for (const change of [
+    { VERCEL: undefined },
+    { VERCEL_ENV: "preview" },
+    { APP_URL: "https://other.example" },
+    { DATABASE_URL: "" },
+    { OWNER_CLERK_USER_ID: "" },
+    { CLERK_SECRET_KEY: "sk_test_fixture" },
+    { NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_test_fixture" },
+  ])
+    assert.equal(mcpConfig({ ...env, ...change }), undefined);
+  for (const list of [
+    undefined,
+    "",
+    chatGpt,
+    muse,
+    "a,b",
+    chatGpt + ",*",
+    chatGpt + ",[SENSITIVE]",
+    chatGpt + ",<MUSE_CLIENT_ID>",
+    env.CLERK_OAUTH_ALLOWED_CLIENT_IDS + ",another",
+  ]) {
+    assert.equal(
+      mcpConfig({ ...env, CLERK_OAUTH_ALLOWED_CLIENT_IDS: list }),
+      undefined,
+    );
+  }
+  configure(t);
+  process.env.VERCEL_ENV = "preview";
+  const handler = withSleepAuth(
+    async () => assert.fail(),
+    async () => assert.fail(),
+  );
+  assert.equal((await handler(new Request(resource))).status, 503);
+  assert.equal(resourceMetadata().status, 503);
+  assert.equal((await issuerMetadata()).status, 503);
+});
+
+test("discovery advertises the pinned audience and only the shared Clerk issuer", async (t) => {
+  configure(t);
+  for (const get of [rootMetadata, resourceMetadata]) {
+    const response = get();
+    assert.equal(response.headers.get("access-control-allow-origin"), "*");
+    const data = await response.json();
+    assert.equal(data.resource, "https://sleep-tracker.spiritflag.work/mcp");
+    assert.deepEqual(data.authorization_servers, [
+      "https://clerk.spiritflag.work",
+    ]);
+    assert.deepEqual(data.scopes_supported, ["profile", "offline_access"]);
+    assert.deepEqual(data.bearer_methods_supported, ["header"]);
+    assert.doesNotMatch(
+      JSON.stringify(data),
+      /MuseTestClient|user_Owner|fixture/,
+    );
+  }
+  const upstream = {
+    issuer,
+    authorization_endpoint: issuer + "/oauth/authorize",
+  };
+  const mock = t.mock.method(globalThis, "fetch", async (url: string) => {
+    assert.equal(url, issuer + "/.well-known/oauth-authorization-server");
+    return Response.json(upstream);
+  });
+  assert.deepEqual(await (await issuerMetadata()).json(), upstream);
+  mock.mock.mockImplementation(async () =>
+    Response.json({ issuer: "https://other.example" }),
+  );
+  assert.equal((await issuerMetadata()).status, 503);
+});
+
+test("session cookies, unexpected origins and untrusted tokens never reach the MCP handler", async (t) => {
+  configure(t);
+  let calls = 0;
+  let checks = 0;
+  const handle = async () => {
+    calls++;
+    return new Response(null, { status: 204 });
+  };
+  const handler = withSleepAuth(handle, async () => {
+    checks++;
+    return token(chatGpt);
+  });
+  const unauthed = await handler(
+    new Request("https://alias.example/mcp", {
+      headers: {
+        cookie: "__session=fixture",
+        "x-forwarded-host": "alias.example",
+      },
+    }),
+  );
+  assert.equal(unauthed.status, 401);
+  assert.ok(
+    unauthed.headers
+      .get("www-authenticate")
+      ?.includes(resource.origin + "/.well-known/oauth-protected-resource/mcp"),
+  );
+  assert.equal(unauthed.headers.get("cache-control"), "private, no-store");
+  const denied = await handler(
+    new Request(resource, {
+      headers: {
+        origin: "https://other.example",
+        authorization: "Bearer test",
+      },
+    }),
+  );
+  assert.equal(denied.status, 403);
+  const preflight = await handler(
+    new Request(resource, {
+      method: "OPTIONS",
+      headers: { origin: "https://chatgpt.com" },
+    }),
+  );
+  assert.equal(preflight.status, 204);
+  assert.equal(
+    preflight.headers.get("access-control-allow-origin"),
+    "https://chatgpt.com",
+  );
+  assert.equal(checks, 0);
+
+  const request = () =>
+    new Request(resource, { headers: { authorization: "Bearer test" } });
+  for (const change of [
+    { subject: "user_Other" },
+    { clientId: "unlisted" },
+    { clientId: muse.toLowerCase() },
+    { aud: undefined },
+    { aud: ["https://daybook.spiritflag.work/mcp"] },
+    { aud: [resource.href + "/"] },
+    { expired: true },
+    { revoked: true },
+    { expiration: null },
+    { expiration: 1 },
+    { expiration: NaN },
+  ]) {
+    const reject = withSleepAuth(handle, async () => ({
+      ...token(muse),
+      ...change,
+    }));
+    assert.equal((await reject(request())).status, 401);
+  }
+  const failure = withSleepAuth(handle, async () => {
+    throw Error("private provider error");
+  });
+  const response = await failure(request());
+  assert.equal(response.status, 401);
+  assert.doesNotMatch(await response.text(), /private provider error/);
+  const noScope = withSleepAuth(handle, async () => ({
+    ...token(muse),
+    scopes: ["offline_access"],
+  }));
+  const insufficient = await noScope(request());
+  assert.equal(insufficient.status, 403);
+  assert.match(
+    insufficient.headers.get("www-authenticate") ?? "",
+    /insufficient_scope/,
+  );
+  assert.equal(calls, 0);
+});
+
+test("ChatGPT and Muse discover and call only the three owner read tools", async (t) => {
+  configure(t);
+  const now = Date.parse("2026-12-15T14:00:00+09:00");
+  let reads = 0;
+  let fail = false;
+  const server = createSleepMcpHandler(
+    {
+      async query(sql) {
+        reads++;
+        if (fail) throw Error("private database error");
+        assert.match(sql, /^SELECT /);
+        return {
+          rows: sql.includes("cpap_daily")
+            ? [{ date: "2026-12-01", minutes: 125, version: 1 }]
+            : [
+                {
+                  started_at: "2026-12-14T23:00:00+09:00",
+                  ended_at: "2026-12-15T06:00:00+09:00",
+                  sleep_type: "night",
+                  note: "private memo",
+                  version: 1,
+                },
+              ],
+        };
+      },
+    },
+    () => now,
+  );
+  const handler = withSleepAuth(server, async (bearer, audience) => {
+    assert.equal(audience, resource.href);
+    return token(bearer === "chatgpt-test" ? chatGpt : muse);
+  });
+  for (const bearer of ["chatgpt-test", "muse-test"]) {
+    const client = new Client({ name: bearer, version: "1" });
+    t.after(() => client.close());
+    await client.connect(
+      new StreamableHTTPClientTransport(resource, {
+        requestInit: {
+          headers: {
+            authorization: "Bearer " + bearer,
+            ...(bearer === "chatgpt-test"
+              ? { origin: "https://chatgpt.com" }
+              : {}),
+          },
+        },
+        fetch: (url, init) => handler(new Request(url, init)),
+      }),
+    );
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map((tool) => tool.name).sort(), [
+      "get_cpap_month",
+      "get_sleep_summary",
+      "list_sleep_sessions",
+    ]);
+    for (const tool of tools) {
+      assert.equal(tool.annotations?.readOnlyHint, true);
+      assert.equal(tool.annotations?.destructiveHint, false);
+      assert.deepEqual(tool._meta?.securitySchemes, [
+        { type: "oauth2", scopes: ["profile"] },
+      ]);
+      const result = await client.callTool({ name: tool.name, arguments: {} });
+      assert.equal(result.isError, undefined);
+      assert.doesNotMatch(
+        JSON.stringify(result),
+        /private memo|user_Owner|version|fixture/,
+      );
+      const data = result.structuredContent as Record<string, unknown>;
+      assert.equal(data.timeZone, "Asia/Seoul");
+      if (tool.name === "get_sleep_summary")
+        assert.equal(data.totalSleepMinutes, 420);
+      if (tool.name === "get_cpap_month") assert.equal(data.totalMinutes, 125);
+      if (tool.name === "list_sleep_sessions")
+        assert.match(JSON.stringify(data), /23:00:00.000\+09:00/);
+    }
+    const before = reads;
+    for (const args of [
+      { ownerId: "user_Other" },
+      { from: "2026-02-30" },
+      { from: "2026-12-10", to: "2026-12-09" },
+    ]) {
+      const invalid = await client.callTool({
+        name: "get_sleep_summary",
+        arguments: args,
+      });
+      assert.equal(invalid.isError, true);
+    }
+    assert.equal(reads, before);
+    fail = true;
+    const error = await client.callTool({
+      name: "get_cpap_month",
+      arguments: {},
+    });
+    assert.equal(error.isError, true);
+    assert.doesNotMatch(JSON.stringify(error), /private database error/);
+    fail = false;
+  }
+  assert.equal(reads, 8);
+});
