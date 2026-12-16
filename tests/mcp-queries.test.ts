@@ -103,7 +103,10 @@ test("MCP reads bounded periods without notes, changes or trash", async (t) => {
       async () => {
         const result = await sleepSessions({ from: "2026-12-31" }, now, db);
         assert.equal(result.sessions.length, 4);
-        assert.deepEqual(result.sessions.at(-1), {
+        const { id, ...session } = result.sessions.at(-1)!;
+        assert.match(id, /^[0-9a-f-]{36}$/i);
+        assert.deepEqual(session, {
+          version: 1,
           start: "2026-12-30T22:00:00.000+09:00",
           end: "2026-12-31T06:00:00.000+09:00",
           type: "night",
@@ -114,10 +117,7 @@ test("MCP reads bounded periods without notes, changes or trash", async (t) => {
         assert.equal(result.sessions[0].durationMinutes, null);
         assert.equal(result.sessions[0].attributedDate, "2027-01-01");
         assert.equal(result.nextOffset, null);
-        assert.doesNotMatch(
-          JSON.stringify(result),
-          /private memo|version|note/,
-        );
+        assert.doesNotMatch(JSON.stringify(result), /private memo|note/);
         assert.equal(
           (await sleepSessions({ from: "2026-12-28" }, now, db)).sessions
             .length,

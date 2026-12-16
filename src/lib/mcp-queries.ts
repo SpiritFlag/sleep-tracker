@@ -115,6 +115,8 @@ export async function sleepSessions(
     sessions: rows.slice(0, pageSize).map((row) => {
       const s = session({ ...row, note: "" });
       return {
+        id: s.id,
+        version: s.version,
         start: localTimestamp(s.start),
         end: s.end ? localTimestamp(s.end) : null,
         type: s.type,

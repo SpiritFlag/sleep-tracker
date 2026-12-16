@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
+import { PGlite } from "@electric-sql/pglite";
+import { z } from "zod";
 import {
   Client,
   StreamableHTTPClientTransport,
@@ -209,30 +212,30 @@ test("session cookies, unexpected origins and untrusted tokens never reach the M
   assert.equal(calls, 0);
 });
 
-test("ChatGPT and Muse discover and call only the three owner read tools", async (t) => {
+test("ChatGPT and Muse can create, read and trash a session without purging it", async (t) => {
   configure(t);
   const now = Date.parse("2026-12-15T14:00:00+09:00");
-  let reads = 0;
+  const pg = new PGlite();
+  t.after(() => pg.close());
+  for (const migration of ["001-initial", "002-cpap", "003-insomnia"]) {
+    await pg.exec(
+      await readFile(
+        new URL(`../db/${migration}.sql`, import.meta.url),
+        "utf8",
+      ),
+    );
+  }
+  await pg.exec(
+    "INSERT INTO cpap_daily (usage_date, minutes) VALUES ('2026-12-01', 125)",
+  );
+  let queries = 0;
   let fail = false;
   const server = createSleepMcpHandler(
     {
-      async query(sql) {
-        reads++;
+      async query(sql, values) {
+        queries++;
         if (fail) throw Error("private database error");
-        assert.match(sql, /^SELECT /);
-        return {
-          rows: sql.includes("cpap_daily")
-            ? [{ date: "2026-12-01", minutes: 125, version: 1 }]
-            : [
-                {
-                  started_at: "2026-12-14T23:00:00+09:00",
-                  ended_at: "2026-12-15T06:00:00+09:00",
-                  sleep_type: "night",
-                  note: "private memo",
-                  version: 1,
-                },
-              ],
-        };
+        return pg.query<Record<string, unknown>>(sql, values);
       },
     },
     () => now,
@@ -259,31 +262,55 @@ test("ChatGPT and Muse discover and call only the three owner read tools", async
     );
     const { tools } = await client.listTools();
     assert.deepEqual(tools.map((tool) => tool.name).sort(), [
+      "create_sleep_session",
       "get_cpap_month",
       "get_sleep_summary",
       "list_sleep_sessions",
+      "trash_sleep_session",
     ]);
+    const draft = {
+      start: "2026-12-14T23:00:00+09:00",
+      end: "2026-12-15T06:00:00+09:00",
+      type: "night",
+      note: "private memo",
+    };
+    const create = await client.callTool({
+      name: "create_sleep_session",
+      arguments: draft,
+    });
+    assert.equal(create.isError, undefined);
+    assert.doesNotMatch(JSON.stringify(create), /private memo/);
+    const target = z
+      .object({ id: z.uuid(), version: z.literal(1) })
+      .parse(create.structuredContent);
+    const { id } = target;
     for (const tool of tools) {
-      assert.equal(tool.annotations?.readOnlyHint, true);
-      assert.equal(tool.annotations?.destructiveHint, false);
+      const trash = tool.name === "trash_sleep_session";
+      const write = trash || tool.name === "create_sleep_session";
+      assert.equal(tool.annotations?.readOnlyHint, !write);
+      assert.equal(tool.annotations?.destructiveHint, trash);
       assert.deepEqual(tool._meta?.securitySchemes, [
         { type: "oauth2", scopes: ["profile"] },
       ]);
+      if (write) continue;
       const result = await client.callTool({ name: tool.name, arguments: {} });
       assert.equal(result.isError, undefined);
       assert.doesNotMatch(
         JSON.stringify(result),
-        /private memo|user_Owner|version|fixture/,
+        /private memo|user_Owner|fixture/,
       );
       const data = result.structuredContent as Record<string, unknown>;
       assert.equal(data.timeZone, "Asia/Seoul");
       if (tool.name === "get_sleep_summary")
         assert.equal(data.totalSleepMinutes, 420);
       if (tool.name === "get_cpap_month") assert.equal(data.totalMinutes, 125);
-      if (tool.name === "list_sleep_sessions")
+      if (tool.name === "list_sleep_sessions") {
         assert.match(JSON.stringify(data), /23:00:00.000\+09:00/);
+        const [entry] = data.sessions as { id: string; version: number }[];
+        assert.deepEqual({ id: entry.id, version: entry.version }, target);
+      }
     }
-    const before = reads;
+    const before = queries;
     for (const args of [
       { ownerId: "user_Other" },
       { from: "2026-02-30" },
@@ -295,15 +322,48 @@ test("ChatGPT and Muse discover and call only the three owner read tools", async
       });
       assert.equal(invalid.isError, true);
     }
-    assert.equal(reads, before);
-    fail = true;
-    const error = await client.callTool({
-      name: "get_cpap_month",
+    for (const [name, args] of [
+      ["create_sleep_session", { ...draft, ownerId: "user_Other" }],
+      ["create_sleep_session", { ...draft, action: "purge" }],
+      ["create_sleep_session", { start: draft.start }],
+      ["trash_sleep_session", { ...target, action: "purge" }],
+      ["trash_sleep_session", { id }],
+    ] as const) {
+      assert.equal(
+        (await client.callTool({ name, arguments: args })).isError,
+        true,
+      );
+    }
+    assert.equal(queries, before);
+    const trash = await client.callTool({
+      name: "trash_sleep_session",
+      arguments: target,
+    });
+    assert.equal(trash.isError, undefined);
+    assert.partialDeepStrictEqual(trash.structuredContent, {
+      id,
+      trashed: true,
+    });
+    const list = await client.callTool({
+      name: "list_sleep_sessions",
       arguments: {},
     });
-    assert.equal(error.isError, true);
-    assert.doesNotMatch(JSON.stringify(error), /private database error/);
+    assert.partialDeepStrictEqual(list.structuredContent, { sessions: [] });
+    const stored = await pg.query(
+      "SELECT note, deleted_at IS NOT NULL AS trashed FROM sleep_sessions WHERE id = $1",
+      [id],
+    );
+    assert.deepEqual(stored.rows, [{ note: "private memo", trashed: true }]);
+    fail = true;
+    for (const [name, args] of [
+      ["get_cpap_month", {}],
+      ["create_sleep_session", draft],
+      ["trash_sleep_session", target],
+    ] as const) {
+      const error = await client.callTool({ name, arguments: args });
+      assert.equal(error.isError, true);
+      assert.doesNotMatch(JSON.stringify(error), /private database error/);
+    }
     fail = false;
   }
-  assert.equal(reads, 8);
 });

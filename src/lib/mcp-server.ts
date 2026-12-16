@@ -1,6 +1,7 @@
 import type { AuthInfo } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
+import { createSleepSession, trashSleepSession } from "./mcp-mutations";
 import {
   cpapMonth,
   QueryInputError,
@@ -9,6 +10,7 @@ import {
 } from "./mcp-queries";
 import type { Database } from "./store";
 
+const oauth = { securitySchemes: [{ type: "oauth2", scopes: ["profile"] }] };
 const readOnly = {
   annotations: {
     readOnlyHint: true,
@@ -16,8 +18,9 @@ const readOnly = {
     idempotentHint: true,
     openWorldHint: false,
   },
-  _meta: { securitySchemes: [{ type: "oauth2", scopes: ["profile"] }] },
+  _meta: oauth,
 };
+const instant = z.iso.datetime({ offset: true });
 const range = {
   from: z.iso
     .date()
@@ -32,7 +35,7 @@ const range = {
 export function createSleepMcpHandler(db?: Database, clock = Date.now) {
   async function run(
     auth: AuthInfo | undefined,
-    query: (now: number) => Promise<object>,
+    operation: (now: number) => Promise<object>,
   ) {
     try {
       const userId = auth?.extra?.userId;
@@ -42,7 +45,7 @@ export function createSleepMcpHandler(db?: Database, clock = Date.now) {
       const data = {
         timeZone: "Asia/Seoul",
         asOf: new Date(now).toISOString(),
-        ...(await query(now)),
+        ...(await operation(now)),
       };
       return {
         content: [{ type: "text" as const, text: JSON.stringify(data) }],
@@ -52,7 +55,7 @@ export function createSleepMcpHandler(db?: Database, clock = Date.now) {
       const text =
         error instanceof QueryInputError
           ? error.message
-          : "기록을 조회하지 못했어요. 잠시 후 다시 시도해 주세요.";
+          : "처리 결과를 확인하지 못했어요. 기록을 다시 조회해 주세요.";
       return { isError: true, content: [{ type: "text" as const, text }] };
     }
   }
@@ -93,6 +96,69 @@ export function createSleepMcpHandler(db?: Database, clock = Date.now) {
       );
 
       server.registerTool(
+        "create_sleep_session",
+        {
+          title: "수면·불면 기록 추가",
+          description:
+            "사용자가 요청한 수면 또는 불면 구간 한 건을 저장한다. 날짜는 귀속일로 바꾸지 말고 실제 시작·종료 시각을 사용한다. 기존 구간과 겹치거나 미래 시각이면 저장하지 않는다.",
+          inputSchema: z.strictObject({
+            start: instant.describe(
+              "시작 시각. UTC 오프셋 또는 Z가 있는 ISO 8601 형식. 예시 2026-12-15T23:00:00+09:00",
+            ),
+            end: instant
+              .nullable()
+              .describe(
+                "종료 시각. 사용자가 진행 중 수면을 시작할 때만 null을 지정한다. 불면은 종료 시각이 필요하다.",
+              ),
+            type: z
+              .enum(["unspecified", "night", "nap", "insomnia"])
+              .optional()
+              .describe("미지정(기본), 밤잠, 낮잠, 불면 순서다."),
+            note: z
+              .string()
+              .max(10_000)
+              .optional()
+              .describe("사용자가 기록을 요청한 메모. 생략하면 빈 값이다."),
+          }),
+          annotations: {
+            readOnlyHint: false,
+            destructiveHint: false,
+            idempotentHint: false,
+            openWorldHint: false,
+          },
+          _meta: oauth,
+        },
+        (args, ctx) =>
+          run(ctx.http?.authInfo, (now) => createSleepSession(args, now, db)),
+      );
+
+      server.registerTool(
+        "trash_sleep_session",
+        {
+          title: "수면·불면 기록 휴지통 이동",
+          description:
+            "사용자가 삭제를 요청한 기록 한 건을 복구 가능한 휴지통으로 옮긴다. list_sleep_sessions에서 확인한 대상의 id와 version을 사용한다. 대상이 모호하면 먼저 사용자에게 확인한다. 변경된 기록은 재조회해 확인한다.",
+          inputSchema: z.strictObject({
+            id: z.uuid().describe("선택한 수면 기록의 ID"),
+            version: z
+              .int()
+              .positive()
+              .max(2147483647)
+              .describe("같은 기록을 조회한 시점의 버전"),
+          }),
+          annotations: {
+            readOnlyHint: false,
+            destructiveHint: true,
+            idempotentHint: true,
+            openWorldHint: false,
+          },
+          _meta: oauth,
+        },
+        (args, ctx) =>
+          run(ctx.http?.authInfo, () => trashSleepSession(args, db)),
+      );
+
+      server.registerTool(
         "get_cpap_month",
         {
           ...readOnly,
@@ -112,9 +178,9 @@ export function createSleepMcpHandler(db?: Database, clock = Date.now) {
       );
     },
     {
-      serverInfo: { name: "sleep-tracker", version: "1.0.0" },
+      serverInfo: { name: "sleep-tracker", version: "1.1.0" },
       instructions:
-        "소유자의 수면·불면과 양압기 사용시간을 조회한다. 한국 시각 정오부터 시작한 수면은 다음 날에 귀속한다. 수면 합계에서 불면과 진행 중인 기록은 제외한다. 미기록일을 잠을 안 잔 날로 해석하지 않는다. 실제 취침·기상 시각은 list_sleep_sessions로 확인한다. 양압기 월 기준은 사용자가 정한 하루 120분이며 보험 적용 여부를 판정하지 않는다.",
+        "소유자의 수면·불면과 양압기 사용시간을 조회한다. 수면 기록 추가와 휴지통 이동은 사용자가 요청한 경우에만 실행한다. 실제 취침·기상 시각과 삭제 대상은 list_sleep_sessions로 확인한다. 삭제한 기록은 웹 휴지통에서 복구할 수 있다. 한국 시각 정오부터 시작한 수면은 다음 날에 귀속한다. 수면 합계에서 불면과 진행 중인 기록은 제외한다. 미기록일을 잠을 안 잔 날로 해석하지 않는다. 양압기 월 기준은 사용자가 정한 하루 120분이며 보험 적용 여부를 판정하지 않는다.",
       maxSubscriptions: 0,
     },
   );

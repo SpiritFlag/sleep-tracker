@@ -7,7 +7,7 @@
 - 한국 시간 정오 경계의 시작 시각 기준 날짜 귀속
 - 휴지통·복구, 중복 수면 차단, 소유자 전용 Universe 로그인
 - 날짜별 양압기 사용시간과 월 누적·일평균·입력한 보험 시간 기준 계산
-- ChatGPT와 Muse에서 소유자만 수면·불면과 양압기 기록을 조회하는 [읽기 전용 MCP](ATLAS.md#읽기-전용-mcp)
+- [ChatGPT와 Muse용 MCP](ATLAS.md#chatgpt와-muse용-mcp)에서 소유자만 수면·불면 기록을 조회·추가·휴지통 이동하고 양압기 사용시간을 조회
 
 제품의 의도와 규칙은 [VISION.md](VISION.md), 시스템과 실행 방법은 [ATLAS.md](ATLAS.md)를 참고한다.
 
