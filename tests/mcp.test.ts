@@ -212,7 +212,7 @@ test("session cookies, unexpected origins and untrusted tokens never reach the M
   assert.equal(calls, 0);
 });
 
-test("ChatGPT and Muse can create, read and trash a session without purging it", async (t) => {
+test("ChatGPT and Muse manage sleep and daily CPAP usage through authenticated MCP tools", async (t) => {
   configure(t);
   const now = Date.parse("2026-12-15T14:00:00+09:00");
   const pg = new PGlite();
@@ -266,6 +266,7 @@ test("ChatGPT and Muse can create, read and trash a session without purging it",
       "get_cpap_month",
       "get_sleep_summary",
       "list_sleep_sessions",
+      "save_cpap_usage",
       "trash_sleep_session",
     ]);
     const draft = {
@@ -285,10 +286,12 @@ test("ChatGPT and Muse can create, read and trash a session without purging it",
       .parse(create.structuredContent);
     const { id } = target;
     for (const tool of tools) {
-      const trash = tool.name === "trash_sleep_session";
-      const write = trash || tool.name === "create_sleep_session";
+      const replaces = ["trash_sleep_session", "save_cpap_usage"].includes(
+        tool.name,
+      );
+      const write = replaces || tool.name === "create_sleep_session";
       assert.equal(tool.annotations?.readOnlyHint, !write);
-      assert.equal(tool.annotations?.destructiveHint, trash);
+      assert.equal(tool.annotations?.destructiveHint, replaces);
       assert.deepEqual(tool._meta?.securitySchemes, [
         { type: "oauth2", scopes: ["profile"] },
       ]);
@@ -310,6 +313,59 @@ test("ChatGPT and Muse can create, read and trash a session without purging it",
         assert.deepEqual({ id: entry.id, version: entry.version }, target);
       }
     }
+    const date = bearer === "chatgpt-test" ? "2026-12-14" : "2026-12-15";
+    const usage = { date, minutes: 315, version: 0 };
+    await t.test(
+      `${bearer} saves, replaces and re-reads the day's total with version checks`,
+      async () => {
+        const save = (args: typeof usage) =>
+          client.callTool({ name: "save_cpap_usage", arguments: args });
+        const get = async (expectedTotal: number) => {
+          const month = await client.callTool({
+            name: "get_cpap_month",
+            arguments: { month: "2026-12" },
+          });
+          const result = z
+            .object({
+              totalMinutes: z.number(),
+              daily: z.array(
+                z.object({
+                  date: z.string(),
+                  minutes: z.number(),
+                  version: z.number(),
+                }),
+              ),
+            })
+            .parse(month.structuredContent);
+          assert.equal(result.totalMinutes, expectedTotal);
+          return result.daily.find((entry) => entry.date === date)!;
+        };
+        const initial = await get(125);
+        assert.deepEqual(initial, { date, minutes: 0, version: 0 });
+        const created = await save({ ...initial, minutes: 315 });
+        assert.partialDeepStrictEqual(created.structuredContent, {
+          date,
+          minutes: 315,
+          version: 1,
+        });
+        assert.equal((await save(usage)).isError, true);
+        const current = await get(440);
+        assert.deepEqual(current, { date, minutes: 315, version: 1 });
+        const updated = await save({ ...current, minutes: 360 });
+        assert.partialDeepStrictEqual(updated.structuredContent, {
+          date,
+          minutes: 360,
+          version: 2,
+        });
+        const stale = await save({ ...current, minutes: 10 });
+        assert.equal(stale.isError, true);
+        assert.match(JSON.stringify(stale.content), /get_cpap_month/);
+        const latest = await get(485);
+        assert.deepEqual(latest, { date, minutes: 360, version: 2 });
+        await save({ ...latest, minutes: 0 });
+        assert.deepEqual(await get(125), { date, minutes: 0, version: 3 });
+      },
+    );
     const before = queries;
     for (const args of [
       { ownerId: "user_Other" },
@@ -328,6 +384,10 @@ test("ChatGPT and Muse can create, read and trash a session without purging it",
       ["create_sleep_session", { start: draft.start }],
       ["trash_sleep_session", { ...target, action: "purge" }],
       ["trash_sleep_session", { id }],
+      ["save_cpap_usage", { date, minutes: 120 }],
+      ["save_cpap_usage", { ...usage, ownerId: "user_Other" }],
+      ["save_cpap_usage", { ...usage, minutes: 1441 }],
+      ["save_cpap_usage", { ...usage, date: "2026-12-16" }],
     ] as const) {
       assert.equal(
         (await client.callTool({ name, arguments: args })).isError,
@@ -357,6 +417,7 @@ test("ChatGPT and Muse can create, read and trash a session without purging it",
     fail = true;
     for (const [name, args] of [
       ["get_cpap_month", {}],
+      ["save_cpap_usage", usage],
       ["create_sleep_session", draft],
       ["trash_sleep_session", target],
     ] as const) {

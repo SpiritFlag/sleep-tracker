@@ -3,8 +3,10 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { handle } from "../src/lib/api";
+import { readCpap, saveCpap } from "../src/lib/cpap-store";
 import {
   createSleepSession,
+  saveCpapUsage,
   trashSleepSession,
 } from "../src/lib/mcp-mutations";
 import { QueryInputError } from "../src/lib/mcp-queries";
@@ -160,12 +162,59 @@ test("Postgres enforces overlap and version checks and preserves trashed MCP rec
       { db, origin, authorize: async () => "owner" },
     );
     assert.equal(restore.status, 200);
-    const restored = (await readSessions(db)).find((row) => row.id === added.id);
+    const restored = (await readSessions(db)).find(
+      (row) => row.id === added.id,
+    );
     assert.deepEqual(restored, { ...trashed, deletedAt: null, version: 4 });
     await assert.rejects(trashSleepSession(edited, db), QueryInputError);
     await trashSleepSession({ id: added.id, version: 4 }, db);
     await createSleepSession(interval, now, db);
     assert.equal((await pg.query("SELECT * FROM cpap_daily")).rows.length, 0);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("MCP CPAP saves follow KST midnight and preserve concurrent web edits and zero usage", async () => {
+  const midnight = Date.parse("2026-12-15T15:00:00Z");
+  const draft = { date: "2026-12-16", minutes: 1440, version: 0 };
+  const unused: Database = {
+    query: async () => assert.fail("unexpected query"),
+  };
+  await assert.rejects(
+    saveCpapUsage(draft, midnight - 1, unused),
+    QueryInputError,
+  );
+  for (const invalid of [
+    { date: "2026-12-17" },
+    { date: "2026-02-29" },
+    { minutes: -1 },
+    { minutes: 1.5 },
+    { minutes: 1441 },
+    { version: -1 },
+    { version: 2147483647 },
+  ])
+    await assert.rejects(
+      saveCpapUsage({ ...draft, ...invalid }, now, unused),
+      QueryInputError,
+    );
+
+  const pg = new PGlite();
+  const db = pg as unknown as Database;
+  try {
+    await pg.exec(
+      await readFile(new URL("../db/002-cpap.sql", import.meta.url), "utf8"),
+    );
+    const added = await saveCpapUsage(draft, midnight, db);
+    assert.deepEqual(added, { ...draft, version: 1 });
+    const web = await saveCpap({ ...added, minutes: 180 }, db);
+    for (const stale of [draft, added])
+      await assert.rejects(saveCpapUsage(stale, now, db), QueryInputError);
+    assert.deepEqual(await readCpap("2026-12", db), [web]);
+    const zero = await saveCpapUsage({ ...web, minutes: 0 }, now, db);
+    assert.deepEqual(zero, { date: draft.date, minutes: 0, version: 3 });
+    await assert.rejects(saveCpap(web, db), { code: "STALE" });
+    assert.deepEqual(await readCpap("2026-12", db), [zero]);
   } finally {
     await pg.close();
   }

@@ -4,13 +4,29 @@ import { dateKey } from "./sleep";
 import { validDate, validMonth } from "./cpap";
 import { readCpap, saveCpap } from "./cpap-store";
 import type { Database } from "./store";
-const schema = z
-  .object({
-    date: z.string().refine(validDate),
-    minutes: z.number().int().min(0).max(1440),
-    version: z.number().int().min(0).max(2147483646),
-  })
-  .strict();
+export const cpapEntrySchema = z.strictObject({
+  date: z.iso
+    .date()
+    .refine(validDate)
+    .describe("한국 시각 기준 실제 사용일 YYYY-MM-DD. 오늘까지 입력한다."),
+  minutes: z
+    .int()
+    .min(0)
+    .max(1440)
+    .describe(
+      "해당 날짜의 하루 총 사용시간을 분 단위로 입력한다. 0분도 저장할 수 있다.",
+    ),
+  version: z
+    .int()
+    .min(0)
+    .max(2147483646)
+    .describe("get_cpap_month에서 해당 날짜에 반환한 버전. 미기록일은 0이다."),
+});
+
+export function validateCpapEntry(value: unknown, today = dateKey()) {
+  const result = cpapEntrySchema.safeParse(value);
+  return result.success && result.data.date <= today ? result.data : null;
+}
 const json = (body: unknown, status = 200) =>
   Response.json(body, {
     status,
@@ -50,8 +66,8 @@ export async function handleCpap(
       return json({ error: "입력이 너무 길어요." }, 413);
     let input;
     try {
-      input = schema.parse(JSON.parse(text));
-      if (input.date > (deps.today ?? dateKey())) throw Error("future");
+      input = validateCpapEntry(JSON.parse(text), deps.today);
+      if (!input) throw Error("invalid-entry");
     } catch {
       return json(
         {

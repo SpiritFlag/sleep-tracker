@@ -167,9 +167,9 @@ test("MCP reads bounded periods without notes, changes or trash", async (t) => {
         assert.equal(result.requiredMinutes, 3720);
         assert.equal(result.remainingDailyMinutes, 127);
         assert.deepEqual(result.daily, [
-          { date: "2026-12-01", minutes: 180 },
-          { date: "2026-12-02", minutes: 0 },
-          { date: "2026-12-03", minutes: 0 },
+          { date: "2026-12-01", minutes: 180, version: 1 },
+          { date: "2026-12-02", minutes: 0, version: 0 },
+          { date: "2026-12-03", minutes: 0, version: 1 },
         ]);
         const past = await cpapMonth({ month: "2026-11" }, now, db);
         assert.equal(past.daily.length, 30);

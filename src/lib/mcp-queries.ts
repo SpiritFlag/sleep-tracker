@@ -140,7 +140,7 @@ export async function cpapMonth(
     );
   const entries = await readCpap(month, db);
   const usage = cpapStats(entries, month, today);
-  const byDate = new Map(entries.map((entry) => [entry.date, entry.minutes]));
+  const byDate = new Map(entries.map((entry) => [entry.date, entry]));
   return {
     month,
     days: usage.days,
@@ -158,7 +158,7 @@ export async function cpapMonth(
     met: usage.met,
     daily: Array.from({ length: usage.elapsedDays }, (_, i) => {
       const date = addDays(usage.first, i);
-      return { date, minutes: byDate.get(date) ?? 0 };
+      return byDate.get(date) ?? { date, minutes: 0, version: 0 };
     }),
   };
 }

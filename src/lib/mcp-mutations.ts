@@ -1,7 +1,10 @@
 import { ZodError } from "zod";
 import { validateMutation } from "./api";
+import type { CpapEntry } from "./cpap";
+import { validateCpapEntry } from "./cpap-api";
+import { saveCpap } from "./cpap-store";
 import { QueryInputError } from "./mcp-queries";
-import type { SleepType } from "./sleep";
+import { dateKey, type SleepType } from "./sleep";
 import { mutate, type Database, type Mutation } from "./store";
 
 type NewSession = {
@@ -65,4 +68,25 @@ export async function trashSleepSession(
 ) {
   await save({ action: "trash", id, version }, db);
   return { id, trashed: true };
+}
+
+export async function saveCpapUsage(
+  input: CpapEntry,
+  now: number,
+  db?: Database,
+) {
+  const entry = validateCpapEntry(input, dateKey(now));
+  if (!entry)
+    throw new QueryInputError(
+      "사용일과 버전을 확인해 주세요. 한국 시각으로 오늘까지 하루 0~1440분을 기록할 수 있어요.",
+    );
+  try {
+    return await saveCpap(entry, db);
+  } catch (error) {
+    if ((error as { code?: string } | null)?.code === "STALE")
+      throw new QueryInputError(
+        "양압기 기록이 변경되어 저장하지 않았어요. get_cpap_month로 다시 조회하고 하루 총 사용시간을 확인해 주세요.",
+      );
+    throw error;
+  }
 }

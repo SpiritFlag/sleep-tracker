@@ -1,7 +1,12 @@
 import type { AuthInfo } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
-import { createSleepSession, trashSleepSession } from "./mcp-mutations";
+import { cpapEntrySchema } from "./cpap-api";
+import {
+  createSleepSession,
+  saveCpapUsage,
+  trashSleepSession,
+} from "./mcp-mutations";
 import {
   cpapMonth,
   QueryInputError,
@@ -164,7 +169,7 @@ export function createSleepMcpHandler(db?: Database, clock = Date.now) {
           ...readOnly,
           title: "월별 양압기 사용시간",
           description:
-            "실제 사용 날짜별 양압기 기록과 월 통계를 분 단위로 조회한다. 미기록일은 0분이다. 이번 달 평균은 오늘까지 계산하고, 월말까지 남은 하루 필요시간은 내일부터 계산한다.",
+            "실제 사용 날짜별 양압기 기록과 월 통계를 분 단위로 조회한다. daily에서 미기록일은 0분, version 0이다. 이번 달 평균은 오늘까지 계산하고, 월말까지 남은 하루 필요시간은 내일부터 계산한다.",
           inputSchema: z.strictObject({
             month: z
               .string()
@@ -176,11 +181,30 @@ export function createSleepMcpHandler(db?: Database, clock = Date.now) {
         (args, ctx) =>
           run(ctx.http?.authInfo, (now) => cpapMonth(args, now, db)),
       );
+
+      server.registerTool(
+        "save_cpap_usage",
+        {
+          title: "양압기 하루 사용시간 저장·수정",
+          description:
+            "사용자가 요청한 날짜의 양압기 하루 총 사용시간을 저장한다. get_cpap_month에서 확인한 해당 날짜의 version을 사용한다. 기존 기록은 새 총 분으로 교체한다. 충돌하면 다시 조회하고 사용자 의도를 확인한 후 저장한다.",
+          inputSchema: cpapEntrySchema,
+          annotations: {
+            readOnlyHint: false,
+            destructiveHint: true,
+            idempotentHint: true,
+            openWorldHint: false,
+          },
+          _meta: oauth,
+        },
+        (args, ctx) =>
+          run(ctx.http?.authInfo, (now) => saveCpapUsage(args, now, db)),
+      );
     },
     {
-      serverInfo: { name: "sleep-tracker", version: "1.1.0" },
+      serverInfo: { name: "sleep-tracker", version: "1.2.0" },
       instructions:
-        "소유자의 수면·불면과 양압기 사용시간을 조회한다. 수면 기록 추가와 휴지통 이동은 사용자가 요청한 경우에만 실행한다. 실제 취침·기상 시각과 삭제 대상은 list_sleep_sessions로 확인한다. 삭제한 기록은 웹 휴지통에서 복구할 수 있다. 한국 시각 정오부터 시작한 수면은 다음 날에 귀속한다. 수면 합계에서 불면과 진행 중인 기록은 제외한다. 미기록일을 잠을 안 잔 날로 해석하지 않는다. 양압기 월 기준은 사용자가 정한 하루 120분이며 보험 적용 여부를 판정하지 않는다.",
+        "소유자의 수면·불면과 양압기 사용시간을 조회한다. 수면 기록 추가·휴지통 이동과 양압기 사용시간 저장·수정은 사용자가 요청한 경우에만 실행한다. 실제 취침·기상 시각과 삭제 대상은 list_sleep_sessions로 확인한다. 삭제한 기록은 웹 휴지통에서 복구할 수 있다. 한국 시각 정오부터 시작한 수면은 다음 날에 귀속한다. 수면 합계에서 불면과 진행 중인 기록은 제외한다. 미기록일을 잠을 안 잔 날로 해석하지 않는다. 양압기는 한국 시각의 실제 사용일별 총 분을 저장한다. 양압기 월 기준은 사용자가 정한 하루 120분이며 보험 적용 여부를 판정하지 않는다.",
       maxSubscriptions: 0,
     },
   );
