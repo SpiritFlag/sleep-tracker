@@ -4,15 +4,18 @@ import {
   addDays,
   attributedDate,
   dateKey,
+  DEFAULT_TIMEZONE,
   duration,
   formatDateTime,
   formatDuration,
+  localIso,
+  overlapsLocalDates,
   stats,
   TYPES,
   type Session,
 } from "@/lib/sleep";
 import type { Mutation } from "@/lib/store";
-import Editor, { type EditorState } from "./editor";
+import Editor, { TimezoneSelect, type EditorState } from "./editor";
 import { Timeline, Trend } from "./charts";
 import Calendar from "./calendar";
 import Cpap from "./cpap";
@@ -24,6 +27,14 @@ const tabs: [Tab, string][] = [
   ["cpap", "양압기"],
   ["trash", "휴지통"],
 ];
+function recordTimezone(s: Session) {
+  const zone = s.timezone ?? DEFAULT_TIMEZONE;
+  if (!s.end) return zone;
+  const start = localIso(s.start, zone).slice(23);
+  const end = localIso(s.end, zone).slice(23);
+  return start === end ? zone : `${zone} · UTC${start} → UTC${end}`;
+}
+
 export default function Dashboard({
   initial,
   initialTime,
@@ -55,8 +66,9 @@ export default function Dashboard({
   const [selected, setSelected] = useState<string | null>(null);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [limit, setLimit] = useState(10);
-  const today = dateKey(now);
-  const summaryDay = attributedDate(now);
+  const [timezone, setTimezone] = useState(DEFAULT_TIMEZONE);
+  const today = dateKey(now, timezone);
+  const summaryDay = attributedDate(now, timezone);
   const dailySummaryDates = summaryDay === today ? [today] : [today, summaryDay];
   const rangeEnd = tab === "dashboard" ? summaryDay : today;
   const active = useMemo(
@@ -65,14 +77,18 @@ export default function Dashboard({
   );
   const running = active.find((s) => !s.end);
   const trash = sessions.filter((s) => s.deletedAt);
-  const earliest = active.reduce(
-    (d, s) => (attributedDate(s.start) < d ? attributedDate(s.start) : d),
-    today,
-  );
-  const latest = active.reduce(
-    (d, s) => (attributedDate(s.start) > d ? attributedDate(s.start) : d),
-    rangeEnd,
-  );
+  let earliest = today, latest = rangeEnd;
+  if (preset === "all") {
+    for (const s of active) {
+      const day = attributedDate(s.start, s.timezone);
+      const first = tab === "timeline" ? dateKey(s.start, s.timezone) : day;
+      const last = tab === "timeline"
+        ? dateKey(s.end ? Date.parse(s.end) - 1 : now, s.timezone)
+        : day;
+      if (first < earliest) earliest = first;
+      if (last > latest) latest = last;
+    }
+  }
   const from =
     preset === "custom"
       ? customFrom
@@ -94,11 +110,12 @@ export default function Dashboard({
   const visible =
     tab === "trash"
       ? trash
-      : active.filter((s) =>
-          effectiveDay
-            ? attributedDate(s.start) === effectiveDay
-            : attributedDate(s.start) >= from && attributedDate(s.start) <= to,
-        );
+      : active.filter((s) => {
+          if (tab === "timeline")
+            return overlapsLocalDates(s, from, to, now);
+          const day = attributedDate(s.start, s.timezone);
+          return effectiveDay ? day === effectiveDay : day >= from && day <= to;
+        });
   const refresh = useCallback(async () => {
     request.current?.abort();
     const controller = new AbortController();
@@ -230,6 +247,16 @@ export default function Dashboard({
             </p>
           </div>
           <div className="intro-actions">
+            <TimezoneSelect
+              label="오늘과 새 수면 기록의 시간대"
+              value={timezone}
+              onChange={(zone) => {
+                setTimezone(zone);
+                setSelected(null);
+                setMonth(dateKey(now, zone).slice(0, 7));
+                setLimit(10);
+              }}
+            />
             <button
               className="button"
               onClick={() => setEditor({})}
@@ -244,6 +271,7 @@ export default function Dashboard({
                   action: "create",
                   id: crypto.randomUUID(),
                   start: new Date().toISOString(),
+                  timezone,
                   end: null,
                   type: "unspecified",
                   note: "",
@@ -287,8 +315,9 @@ export default function Dashboard({
               <p className="eyebrow">SLEEP IN PROGRESS</p>
               <strong>잠든 시간을 기록하고 있어요</strong>
               <p>
-                {formatDateTime(running.start)} 시작 ·{" "}
-                {attributedDate(running.start)} 귀속
+                {formatDateTime(running.start, running.timezone)} 시작 ·{" "}
+                {running.timezone ?? DEFAULT_TIMEZONE} ·{" "}
+                {attributedDate(running.start, running.timezone)} 귀속
               </p>
             </div>
             <div className="elapsed">
@@ -396,7 +425,7 @@ export default function Dashboard({
             ↻ 새로고침
           </button>
         </div>
-        {tab === "cpap" && <Cpap today={today} />}
+        {tab === "cpap" && <Cpap today={dateKey(now)} />}
         {(tab === "dashboard" || tab === "timeline") && (
           <div className="range-bar">
             <div className="segmented" aria-label="조회 기간">
@@ -473,7 +502,7 @@ export default function Dashboard({
                   <p className="eyebrow">THE RHYTHM OF SLEEP</p>
                   <h2>수면시간의 흐름</h2>
                 </div>
-                <span className="quiet-tag">완료 기록 · KST</span>
+                <span className="quiet-tag">완료 기록 · 현지 귀속일</span>
               </div>
               {loaded && period.recordedDays > 0 ? (
                 <Trend sessions={active} from={from} to={to} select={select} />
@@ -527,7 +556,7 @@ export default function Dashboard({
                 <p className="eyebrow">WHEN SLEEP HAPPENED</p>
                 <h2>수면과 불면 타임라인</h2>
               </div>
-              <span className="quiet-tag">실제 시각 · KST</span>
+              <span className="quiet-tag">기록별 현지 시각</span>
             </div>
             <Timeline
               sessions={active}
@@ -544,6 +573,7 @@ export default function Dashboard({
               sessions={active}
               month={month}
               setMonth={setMonth}
+              today={today}
               selected={selected ?? today}
               select={select}
             />
@@ -565,10 +595,7 @@ export default function Dashboard({
                       ? `${selected.replaceAll("-", ".")}의 기록`
                       : "수면 기록"}
                   <span className="heading-count">
-                    {tab === "calendar" && !selected
-                      ? active.filter((s) => attributedDate(s.start) === today)
-                          .length
-                      : visible.length}
+                    {visible.length}
                   </span>
                 </h2>
               </div>
@@ -599,10 +626,7 @@ export default function Dashboard({
               </p>
             )}
             <div className="record-list">
-              {(tab === "calendar" && !selected
-                ? active.filter((s) => attributedDate(s.start) === today)
-                : visible
-              )
+              {visible
                 .slice(0, limit)
                 .map((s) => (
                   <article className="record" key={s.id}>
@@ -617,16 +641,17 @@ export default function Dashboard({
                     <div className="record-body">
                       <div className="record-top">
                         <strong>
-                          {formatDateTime(s.start)}{" "}
+                          {formatDateTime(s.start, s.timezone)}{" "}
                           <span className="arrow">→</span>{" "}
-                          {s.end ? formatDateTime(s.end) : "진행 중"}
+                          {s.end ? formatDateTime(s.end, s.timezone) : "진행 중"}
                         </strong>
                         <span className={`type-tag ${s.type}`}>
                           {TYPES[s.type]}
                         </span>
                       </div>
                       <div className="record-meta">
-                        <span>{attributedDate(s.start)} 귀속</span>
+                        <span>{recordTimezone(s)}</span>
+                        <span>{attributedDate(s.start, s.timezone)} 귀속</span>
                         <span>
                           {s.type === "insomnia" && "시도 시간 "}
                           {s.end
@@ -699,15 +724,14 @@ export default function Dashboard({
                   </article>
                 ))}
             </div>
-            {(tab === "calendar" && !selected
-              ? active.filter((s) => attributedDate(s.start) === today)
-              : visible
-            ).length === 0 && (
+            {visible.length === 0 && (
               <div className="empty compact">
                 <p>
                   {tab === "trash"
                     ? "휴지통이 비어 있어요."
-                    : "이 날짜에 귀속된 수면 기록이 없어요."}
+                    : tab === "timeline"
+                      ? "이 기간에 걸친 수면 기록이 없어요."
+                      : "이 날짜에 귀속된 수면 기록이 없어요."}
                 </p>
               </div>
             )}
@@ -724,12 +748,17 @@ export default function Dashboard({
         <footer>
           <span>sleep / observatory</span>
           <span>
-            평가 없이, 있는 그대로. <i /> 한국 시간 · 정오 기준 귀속
+            평가 없이, 있는 그대로. <i /> 기록별 현지 정오 기준 귀속
           </span>
         </footer>
       </main>
       {editor && (
-        <Editor state={editor} close={() => setEditor(null)} save={save} />
+        <Editor
+          state={editor}
+          defaultTimezone={timezone}
+          close={() => setEditor(null)}
+          save={save}
+        />
       )}
     </div>
   );

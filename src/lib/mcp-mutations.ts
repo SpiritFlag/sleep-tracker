@@ -4,18 +4,31 @@ import type { CpapEntry } from "./cpap";
 import { validateCpapEntry } from "./cpap-api";
 import { saveCpap } from "./cpap-store";
 import { QueryInputError } from "./mcp-queries";
-import { dateKey, type SleepType } from "./sleep";
+import { dateKey, offsetMinutes, type SleepType } from "./sleep";
 import { mutate, type Database, type Mutation } from "./store";
 
 type NewSession = {
   start: string;
   end: string | null;
+  timezone?: string;
   type?: SleepType;
   note?: string;
 };
 type SessionRef = { id: string; version: number };
 type SleepWrite =
   Extract<Mutation, { action: "create" }> | ({ action: "trash" } & SessionRef);
+
+function checkOffset(iso: string, timezone: string, label: string) {
+  // validateMutation has already checked that the suffix is Z or ±HH:MM.
+  const match = iso.match(/([+-])(\d{2}):(\d{2})$/);
+  const offset = match
+    ? (match[1] === "-" ? -1 : 1) * (+match[2] * 60 + +match[3])
+    : 0;
+  if (offset !== offsetMinutes(iso, timezone))
+    throw new QueryInputError(
+      `${label} 시각의 UTC 오프셋이 ${timezone}의 해당 시각과 맞지 않아요. 현지 날짜와 서머타임을 확인해 주세요.`,
+    );
+}
 
 async function save(input: SleepWrite, db?: Database, now?: number) {
   let validated: Mutation;
@@ -28,13 +41,23 @@ async function save(input: SleepWrite, db?: Database, now?: number) {
       throw new QueryInputError(
         "종료는 시작 이후여야 하고 미래 시각은 기록할 수 없어요.",
       );
-    if (error instanceof ZodError)
+    if (error instanceof ZodError) {
+      if (error.issues.some((issue) => issue.path[0] === "timezone"))
+        throw new QueryInputError(
+          "timezone은 Asia/Seoul, Asia/Kuala_Lumpur 같은 IANA 시간대로 지정해 주세요.",
+        );
       throw new QueryInputError(
         input.action === "trash"
           ? "목록에서 조회한 기록 ID와 버전을 확인해 주세요."
           : "시간대가 포함된 시작·종료 시각, 수면 유형과 메모를 확인해 주세요.",
       );
+    }
     throw error;
+  }
+  // Legacy callers can send absolute instants (including Z) without a zone.
+  if (input.action === "create" && input.timezone !== undefined) {
+    checkOffset(input.start, input.timezone, "시작");
+    if (input.end) checkOffset(input.end, input.timezone, "종료");
   }
   try {
     await mutate(validated, db);
@@ -53,12 +76,16 @@ async function save(input: SleepWrite, db?: Database, now?: number) {
 }
 
 export async function createSleepSession(
-  { start, end, type = "unspecified", note = "" }: NewSession,
+  { start, end, timezone, type = "unspecified", note = "" }: NewSession,
   now: number,
   db?: Database,
 ) {
   const id = crypto.randomUUID();
-  await save({ action: "create", id, start, end, type, note }, db, now);
+  await save(
+    { action: "create", id, start, end, timezone, type, note },
+    db,
+    now,
+  );
   return { id, version: 1 };
 }
 

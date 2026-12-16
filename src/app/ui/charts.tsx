@@ -3,9 +3,11 @@ import {
   addDays,
   DAY,
   dailyTotals,
+  DEFAULT_TIMEZONE,
   formatDateTime,
   formatDuration,
   formatTime,
+  localDaySegments,
   TYPES,
   type Session,
 } from "@/lib/sleep";
@@ -115,6 +117,38 @@ export function Trend({
     </div>
   );
 }
+type TimelineRow = {
+  day: string;
+  offset: string;
+  shift: number;
+  blocks: { session: Session; start: number; end: number }[];
+};
+
+function timelineRows(sessions: Session[], from: string, to: string, now: number) {
+  // Use local clock positions on the 24-hour scale. A repeated hour gets
+  // separate rows by UTC offset so both occurrences remain selectable.
+  const first = Date.parse(from), last = Date.parse(to) + DAY;
+  const rows = new Map<string, TimelineRow>();
+  if (last - first <= 31 * DAY) {
+    for (let i = first; i < last; i += DAY) {
+      const day = new Date(i).toISOString().slice(0, 10);
+      rows.set(day, { day, offset: "", shift: 0, blocks: [] });
+    }
+  }
+  for (const session of sessions) {
+    if (session.deletedAt) continue;
+    for (const { day, offset, shift, start, end } of localDaySegments(session, from, to, now)) {
+      const key = day + offset;
+      rows.delete(day);
+      if (!rows.has(key)) rows.set(key, { day, offset, shift, blocks: [] });
+      rows.get(key)!.blocks.push({ session, start, end });
+    }
+  }
+  return Array.from(rows.values()).sort((a, b) =>
+    a.day.localeCompare(b.day) || b.shift - a.shift,
+  );
+}
+
 export function Timeline({
   sessions,
   from,
@@ -128,25 +162,11 @@ export function Timeline({
   now: number;
   edit: (session: Session) => void;
 }) {
-  const first = Date.parse(`${from}T00:00:00+09:00`),
-    last = Date.parse(`${to}T00:00:00+09:00`) + DAY;
-  const rows: { day: string; start: number; sessions: Session[] }[] = [];
-  const count = Math.round((last - first) / DAY);
-  for (let i = 0; i < count; i++) {
-    const start = first + i * DAY;
-    const matches = sessions.filter(
-      (s) =>
-        !s.deletedAt &&
-        Date.parse(s.start) < start + DAY &&
-        (s.end ? Date.parse(s.end) : now) > start,
-    );
-    if (matches.length || count <= 31)
-      rows.push({ day: addDays(from, i), start, sessions: matches });
-  }
+  const rows = timelineRows(sessions, from, to, now);
   return (
     <>
       <p className="muted small">
-        한국 시간 기준으로 자정을 넘긴 구간은 다음 행으로 이어져요.
+        현지 자정을 넘기거나 UTC 오프셋이 바뀌면 다음 행으로 이어져요.
       </p>
       <div className="timeline-scroll">
         <div className="timeline">
@@ -159,35 +179,32 @@ export function Timeline({
             </div>
           </div>
           {rows.map((row) => (
-            <div className="timeline-row" key={row.day}>
+            <div className="timeline-row" key={row.day + row.offset}>
               <span className="timeline-date">
                 {row.day.slice(5).replace("-", "/")}
+                {row.offset && <small>UTC{row.offset}</small>}
               </span>
               <div className="timeline-track">
                 {[0, 25, 50, 75, 100].map((p) => (
                   <i key={p} style={{ left: `${p}%` }} />
                 ))}
-                {row.sessions.map((s) => {
-                  const start = Math.max(row.start, Date.parse(s.start)),
-                    end = Math.min(
-                      row.start + DAY,
-                      s.end ? Date.parse(s.end) : now,
-                    );
+                {row.blocks.map(({ session: s, start, end }) => {
+                  const label = `${TYPES[s.type]} · ${s.timezone ?? DEFAULT_TIMEZONE} · ${formatDateTime(s.start, s.timezone)} → ${s.end ? formatDateTime(s.end, s.timezone) : "진행 중"}`;
                   return (
                     <button
                       key={s.id}
                       className={`sleep-block ${s.type}${s.type === "insomnia" ? " insomnia-hatch" : ""}${s.end ? "" : " running-block"}`}
                       onClick={() => edit(s)}
                       style={{
-                        left: `${((start - row.start) / DAY) * 100}%`,
+                        left: `${(start / DAY) * 100}%`,
                         width: `${Math.max(0.2, ((end - start) / DAY) * 100)}%`,
                       }}
-                      title={`${TYPES[s.type]} · ${formatDateTime(s.start)} → ${s.end ? formatDateTime(s.end) : "진행 중"}\n${s.note}`}
-                      aria-label={`${TYPES[s.type]}, ${formatDateTime(s.start)}부터 ${s.end ? formatDateTime(s.end) : "진행 중"}, 기록 수정`}
+                      title={`${label}\n${s.note}`}
+                      aria-label={`${label}, 기록 수정`}
                     >
                       <span>
-                        {formatTime(s.start)}
-                        {s.end ? ` — ${formatTime(s.end)}` : " · 진행 중"}
+                        {formatTime(s.start, s.timezone)}
+                        {s.end ? ` — ${formatTime(s.end, s.timezone)}` : " · 진행 중"}
                       </span>
                     </button>
                   );

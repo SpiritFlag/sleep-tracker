@@ -1,7 +1,9 @@
 import { z } from "zod";
+import { isTimeZone } from "./sleep";
 import { access, type Access } from "./access";
 import { mutate, readSessions, type Database, type Mutation } from "./store";
 const fields = {
+  timezone: z.string().refine(isTimeZone).optional(),
   start: z.string().datetime({ offset: true }),
   end: z.string().datetime({ offset: true }).nullable(),
   type: z.enum(["unspecified", "night", "nap", "insomnia"]),
@@ -29,9 +31,10 @@ export function validateMutation(value: unknown, now = Date.now()): Mutation {
     if (input.type === "insomnia" && end === null)
       throw new Error("insomnia-end-required");
     if (
+      !Number.isFinite(start) ||
       start < Date.parse("1970-01-01T00:00:00Z") ||
       start > now ||
-      (end !== null && (end <= start || end > now))
+      (end !== null && (!Number.isFinite(end) || end <= start || end > now))
     )
       throw new Error("invalid-time");
   }
@@ -73,8 +76,16 @@ export async function handle(
     try {
       input = validateMutation(JSON.parse(raw));
     } catch (error) {
+      if (
+        error instanceof z.ZodError &&
+        error.issues.some((issue) => issue.path[0] === "timezone")
+      )
+        return json({ error: "올바른 IANA 시간대를 선택해 주세요." }, 400);
       if (error instanceof Error && error.message === "insomnia-end-required")
-        return json({ error: "불면은 수면 시도를 마친 시각을 입력해 주세요." }, 400);
+        return json(
+          { error: "불면은 수면 시도를 마친 시각을 입력해 주세요." },
+          400,
+        );
       return json(
         {
           error:

@@ -5,7 +5,11 @@ import {
   attributedDate,
   dailyTotals,
   duration,
+  dateKey,
+  isTimeZone,
+  localCandidates,
   localInput,
+  localIso,
   overlaps,
   parseLocal,
   stats,
@@ -116,4 +120,72 @@ test("local input parsing rejects invalid calendar dates and round trips indepen
   assert.throws(() => at("bad"));
   assert.equal(localInput(at("2026-10-30T12:00")), "2026-10-30T12:00");
   assert.equal(addDays("2026-12-31", 1), "2027-01-01");
+});
+
+test("the same instant can belong to different days around local noon", () => {
+  const zone = "Asia/Kuala_Lumpur";
+  const start = "2026-12-31T03:59:59.999Z";
+  assert.equal(localIso(start, zone), "2026-12-31T11:59:59.999+08:00");
+  assert.equal(attributedDate(start, zone), "2026-12-31");
+  assert.equal(attributedDate(start), "2027-01-01");
+  assert.equal(attributedDate(Date.parse(start) + 1, zone), "2027-01-01");
+  assert.equal(
+    parseLocal("2026-12-31T23:00", zone),
+    "2026-12-31T15:00:00.000Z",
+  );
+  assert.equal(dateKey("2026-12-31T15:00:00Z", zone), "2026-12-31");
+  assert.equal(dateKey("2026-12-31T15:00:00Z"), "2027-01-01");
+  const rows = [
+    sleep("2026-12-31T12:30", "2026-12-31T13:00", { timezone: zone }),
+    sleep("2026-12-31T13:00", "2026-12-31T13:45"),
+    sleep("2026-12-31T13:45", "2026-12-31T14:45", {
+      timezone: zone,
+      type: "insomnia",
+    }),
+  ];
+  assert.equal(stats(rows, "2026-12-31", "2026-12-31").sum, 30 * 60_000);
+  assert.deepEqual(dailyTotals(rows).get("2027-01-01"), {
+    sleep: 45 * 60_000,
+    insomnia: 60 * 60_000,
+  });
+});
+
+test("DST gaps are rejected and repeated minutes keep the actual elapsed time", () => {
+  const zone = "America/New_York";
+  assert.throws(() => parseLocal("2026-03-08T02:30", zone));
+  assert.throws(() => parseLocal("2011-12-30T09:00", "Pacific/Apia"));
+  const spring = {
+    ...sleep("2026-03-08T01:30", "2026-03-08T03:30"),
+    timezone: zone,
+    start: parseLocal("2026-03-08T01:30", zone),
+    end: parseLocal("2026-03-08T03:30", zone),
+  };
+  assert.equal(duration(spring), 3_600_000);
+  const repeated = "2026-11-01T01:30";
+  const times = localCandidates(repeated, zone);
+  assert.deepEqual(times, [
+    "2026-11-01T05:30:00.000Z",
+    "2026-11-01T06:30:00.000Z",
+  ]);
+  const precise = "2026-11-01T06:30:50.123Z";
+  assert.equal(parseLocal(repeated, zone, precise), precise);
+  assert.equal(localIso(times[0], zone), "2026-11-01T01:30:00.000-04:00");
+  assert.equal(localIso(times[1], zone), "2026-11-01T01:30:00.000-05:00");
+  assert.equal(
+    duration({ ...spring, start: times[0], end: times[1] }),
+    3_600_000,
+  );
+});
+
+test("IANA validation accepts named zones with fractional offsets and rejects fixed offset inputs", () => {
+  for (const zone of [undefined, "", "KST", "+08:00", "UTC+8", "Asia/Unknown"])
+    assert.equal(isTimeZone(zone), false);
+  assert.equal(isTimeZone("UTC"), true);
+  assert.equal(isTimeZone("America/Argentina/Buenos_Aires"), true);
+  const start = parseLocal("2026-03-01T00:45", "Asia/Kathmandu");
+  assert.equal(start, "2026-02-28T19:00:00.000Z");
+  assert.equal(
+    localIso(start, "Asia/Kathmandu"),
+    "2026-03-01T00:45:00.000+05:45",
+  );
 });

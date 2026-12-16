@@ -23,14 +23,28 @@ test("insomnia migration preserves older records and accepts only ended attempts
       type: "unspecified",
       note: "original",
     } as const;
-    await mutate(running, db);
+    // Simulate a row written by the app before either migration.
+    await pg.query(
+      "INSERT INTO sleep_sessions (id, started_at, note) VALUES ($1, $2, $3)",
+      [running.id, running.start, running.note],
+    );
     const migration = await readFile(
       new URL("../db/003-insomnia.sql", import.meta.url),
       "utf8",
     );
     await pg.exec(migration);
     await pg.exec(migration);
+    const timezone = await readFile(
+      new URL("../db/004-timezone.sql", import.meta.url),
+      "utf8",
+    );
+    await pg.exec(timezone);
+    await pg.exec(timezone);
     const [original] = await readSessions(db);
+    assert.equal(original.timezone, "Asia/Seoul");
+    assert.equal(original.start, "2026-10-30T14:00:00.000Z");
+    assert.equal(original.end, null);
+    assert.equal(original.version, 1);
     assert.equal(original.type, "unspecified");
     assert.equal(original.note, "original");
     const edit = {
@@ -57,6 +71,12 @@ test("Postgres enforces overlaps, single ongoing sleep, restoration and optimist
   try {
     await pg.exec(
       await readFile(new URL("../db/001-initial.sql", import.meta.url), "utf8"),
+    );
+    await pg.exec(
+      await readFile(
+        new URL("../db/004-timezone.sql", import.meta.url),
+        "utf8",
+      ),
     );
     const a: Mutation = {
       action: "create",
@@ -136,6 +156,51 @@ test("Postgres enforces overlaps, single ongoing sleep, restoration and optimist
       },
       db,
     );
+  } finally {
+    await pg.close();
+  }
+});
+
+test("web edits preserve UTC instants and an omitted zone keeps the existing timezone", async () => {
+  const pg = new PGlite();
+  const db = pg as unknown as Database;
+  try {
+    for (const migration of ["001-initial", "003-insomnia", "004-timezone"])
+      await pg.exec(
+        await readFile(
+          new URL(`../db/${migration}.sql`, import.meta.url),
+          "utf8",
+        ),
+      );
+    await pg.exec("SET TIME ZONE 'America/Los_Angeles'");
+    const input = {
+      id: crypto.randomUUID(),
+      start: "2026-01-01T03:30:17.459Z",
+      end: "2026-01-01T04:00:00.000Z",
+      type: "nap",
+      note: "",
+    } as const;
+    await mutate({ action: "create", ...input }, db);
+    const [original] = await readSessions(db);
+    assert.equal(original.timezone, "Asia/Seoul");
+    assert.equal(original.start, input.start);
+    const timezone = "Asia/Kuala_Lumpur";
+    await mutate({ action: "update", ...input, timezone, version: 1 }, db);
+    await mutate(
+      { action: "update", ...input, version: 2, note: "legacy update" },
+      db,
+    );
+    await mutate({ action: "trash", id: input.id, version: 3 }, db);
+    await mutate({ action: "restore", id: input.id, version: 4 }, db);
+    assert.deepEqual(await readSessions(db), [
+      {
+        ...input,
+        timezone,
+        note: "legacy update",
+        version: 5,
+        deletedAt: null,
+      },
+    ]);
   } finally {
     await pg.close();
   }

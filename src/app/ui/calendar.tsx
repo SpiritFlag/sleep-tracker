@@ -3,19 +3,20 @@ import {
   addDays,
   attributedDate,
   dailyTotals,
-  dateKey,
   formatDuration,
   type Session,
 } from "@/lib/sleep";
 export default function Calendar({
   sessions,
   month,
+  today,
   setMonth,
   selected,
   select,
 }: {
   sessions: Session[];
   month: string;
+  today: string;
   setMonth: (value: string) => void;
   selected: string;
   select: (day: string) => void;
@@ -25,8 +26,7 @@ export default function Calendar({
   const next = new Date(`${first}T00:00:00Z`);
   next.setUTCMonth(next.getUTCMonth() + 1);
   const count = new Date(next.getTime() - 86400000).getUTCDate();
-  const data = dailyTotals(sessions),
-    today = dateKey();
+  const data = dailyTotals(sessions);
   function move(n: number) {
     const d = new Date(`${first}T00:00:00Z`);
     d.setUTCMonth(d.getUTCMonth() + n);
@@ -77,7 +77,7 @@ export default function Calendar({
           const day = addDays(first, i),
             value = data.get(day);
           const running = sessions.some(
-            (s) => !s.deletedAt && !s.end && attributedDate(s.start) === day,
+            (s) => !s.deletedAt && !s.end && attributedDate(s.start, s.timezone) === day,
           );
           return (
             <button
@@ -101,7 +101,7 @@ export default function Calendar({
         })}
       </div>
       <p className="field-help">
-        귀속일에 전체 수면시간을 합산해요. 날짜를 선택해 세션과 메모를
+        기록별 현지 귀속일에 수면시간을 합산해요. 날짜를 선택해 세션과 메모를
         확인하세요.
       </p>
     </>

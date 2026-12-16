@@ -1,9 +1,13 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   attributedDate,
+  DEFAULT_TIMEZONE,
   formatDuration,
+  isTimeZone,
+  localCandidates,
   localInput,
+  localIso,
   parseLocal,
   TYPES,
   type Session,
@@ -12,21 +16,105 @@ import {
 import type { Mutation } from "@/lib/store";
 export type EditorState = { session?: Session; finish?: boolean; day?: string };
 
-function initialTimes({ session, finish, day }: EditorState) {
-  const now = Date.now();
-  const current = localInput(now);
+export function TimezoneSelect({
+  value,
+  onChange,
+  label,
+}: {
+  value: string;
+  onChange: (zone: string) => void;
+  label: string;
+}) {
+  // The server and browser may use different versions of the IANA database.
+  const [zones, setZones] = useState<string[]>([]);
+  useEffect(() => {
+    const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const supported = Intl.supportedValuesOf?.("timeZone") ?? [];
+    setZones(isTimeZone(device) ? [device, ...supported] : supported);
+  }, []);
+  const options = useMemo(() => {
+    const names = new Set([
+      DEFAULT_TIMEZONE,
+      "Asia/Kuala_Lumpur",
+      "UTC",
+      ...zones,
+      value,
+    ]);
+    return Array.from(names, (zone) => (
+      <option key={zone} value={zone}>
+        {zone}
+      </option>
+    ));
+  }, [zones, value]);
+  return (
+    <label className="timezone">
+      {label}
+      <select value={value} onChange={(event) => onChange(event.target.value)}>
+        {options}
+      </select>
+    </label>
+  );
+}
+
+function RepeatedTime({
+  value,
+  timezone,
+  label,
+  instant,
+  onChange,
+}: {
+  value: string;
+  timezone: string;
+  label: string;
+  instant?: string;
+  onChange: (instant: string) => void;
+}) {
+  const choices = localCandidates(value, timezone);
+  if (choices.length < 2) return null;
+  const selected = parseLocal(value, timezone, instant);
+  return (
+    <label>
+      {label}이 두 번 있어요. UTC 오프셋을 선택해 주세요.
+      <select
+        value={localIso(selected, timezone).slice(23)}
+        onChange={(event) => onChange(choices[event.target.selectedIndex])}
+      >
+        {choices.map((choice, index) => {
+          const offset = localIso(choice, timezone).slice(23);
+          return (
+            <option key={choice} value={offset}>
+              {index === 0 ? "첫 번째" : "두 번째"} · UTC{offset}
+            </option>
+          );
+        })}
+      </select>
+    </label>
+  );
+}
+
+function initialTimes(
+  { session, finish, day }: EditorState,
+  timezone: string,
+  now: number,
+) {
+  const current = localInput(now, timezone);
   if (session) {
     return {
-      start: localInput(session.start),
-      end: session.end ? localInput(session.end) : finish ? current : "",
+      start: localInput(session.start, timezone),
+      end: session.end
+        ? localInput(session.end, timezone)
+        : finish
+          ? current
+          : "",
     };
   }
-  if (!day) return { start: localInput(now - 8 * 3600000), end: current };
+  if (!day)
+    return { start: localInput(now - 8 * 3600000, timezone), end: current };
 
   const today = current.slice(0, 10);
-  if (day > today && day === attributedDate(new Date(now).toISOString())) {
+  if (day > today && day === attributedDate(now, timezone)) {
     const noon = `${today}T12:00`;
-    const hourAgo = localInput(now - 3600000);
+    const hourAgo = localInput(now - 3600000, timezone);
     const start = hourAgo > noon ? hourAgo : noon;
     return { start, end: current > start ? current : "" };
   }
@@ -35,16 +123,40 @@ function initialTimes({ session, finish, day }: EditorState) {
 
 export default function Editor({
   state,
+  defaultTimezone = DEFAULT_TIMEZONE,
   close,
   save,
 }: {
   state: EditorState;
+  defaultTimezone?: string;
   close: () => void;
   save: (input: Mutation) => Promise<boolean>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [id] = useState(() => state.session?.id ?? crypto.randomUUID());
-  const [times, setTimes] = useState(() => initialTimes(state));
+  const [timezone, setTimezone] = useState(
+    state.session
+      ? (state.session.timezone ?? DEFAULT_TIMEZONE)
+      : defaultTimezone,
+  );
+  const [openedAt] = useState(Date.now);
+  const [times, setTimes] = useState(() =>
+    initialTimes(state, timezone, openedAt),
+  );
+  // A suggested time can also be the second occurrence of a repeated hour.
+  const suggestedEnd = Math.floor(openedAt / 60_000) * 60_000;
+  const [startInstant, setStartInstant] = useState(
+    () =>
+      state.session?.start ??
+      (state.day
+        ? undefined
+        : new Date(suggestedEnd - 8 * 3600000).toISOString()),
+  );
+  const [endInstant, setEndInstant] = useState(
+    () =>
+      state.session?.end ??
+      new Date(state.finish ? openedAt : suggestedEnd).toISOString(),
+  );
   const { start, end } = times;
   const [type, setType] = useState<SleepType>(
     state.session?.type ?? "unspecified",
@@ -63,9 +175,11 @@ export default function Editor({
   let attributed = "—",
     elapsed: number | null = null;
   try {
-    attributed = attributedDate(parseLocal(start));
+    const parsed = parseLocal(start, timezone, startInstant);
+    attributed = attributedDate(parsed, timezone);
     if (end)
-      elapsed = Date.parse(parseLocal(end)) - Date.parse(parseLocal(start));
+      elapsed =
+        Date.parse(parseLocal(end, timezone, endInstant)) - Date.parse(parsed);
   } catch {
     /* An incomplete field remains editable. */
   }
@@ -75,14 +189,17 @@ export default function Editor({
     try {
       const fields = {
         id,
-        start: parseLocal(start),
-        end: end ? parseLocal(end) : null,
+        start: parseLocal(start, timezone, startInstant),
+        end: end ? parseLocal(end, timezone, endInstant) : null,
+        timezone,
         type,
         note,
       };
       if (endRequired && !fields.end) {
         setError(
-          insomnia ? "일어난 시각을 입력해 주세요." : "기상 시각을 입력해 주세요.",
+          insomnia
+            ? "일어난 시각을 입력해 주세요."
+            : "기상 시각을 입력해 주세요.",
         );
         return;
       }
@@ -136,9 +253,17 @@ export default function Editor({
             ? "시각을 확인하고, 잠들지 못했다면 기록 유형에서 불면을 선택해 주세요."
             : "기억나는 시간을 적어 주세요. 나중에 수정할 수 있어요."}
         </p>
+        <TimezoneSelect
+          label="기록 시간대"
+          value={timezone}
+          onChange={setTimezone}
+        />
+        <p className="field-help">
+          시간대를 바꾸면 아래 시각을 선택한 지역의 현지 시각으로 저장해요.
+        </p>
         <div className="form-grid">
           <label>
-            {insomnia ? "잠을 청한 시각" : "취침 시각"} <span>KST</span>
+            {insomnia ? "잠을 청한 시각" : "취침 시각"}
             <input
               type="datetime-local"
               value={start}
@@ -147,7 +272,7 @@ export default function Editor({
             />
           </label>
           <label>
-            {insomnia ? "일어난 시각" : "기상 시각"} <span>KST</span>
+            {insomnia ? "일어난 시각" : "기상 시각"}
             <input
               type="datetime-local"
               value={end}
@@ -156,6 +281,20 @@ export default function Editor({
             />
           </label>
         </div>
+        <RepeatedTime
+          value={start}
+          timezone={timezone}
+          label="시작 시각"
+          instant={startInstant}
+          onChange={setStartInstant}
+        />
+        <RepeatedTime
+          value={end}
+          timezone={timezone}
+          label="종료 시각"
+          instant={endInstant}
+          onChange={setEndInstant}
+        />
         <div className="attribution">
           <span>
             귀속일 <strong>{attributed}</strong>
@@ -171,7 +310,7 @@ export default function Editor({
           </span>
         </div>
         <p className="field-help">
-          시작 시각이 정오 12시부터면 다음 날에 귀속해요.
+          현지 정오 12시부터 시작한 기록은 다음 날에 귀속해요.
         </p>
         <label>
           기록 유형 <span>선택 사항</span>
@@ -188,7 +327,8 @@ export default function Editor({
         </label>
         {insomnia && (
           <p className="field-help">
-            잠을 청했지만 잠들지 못하고 일어난 구간이에요. 수면시간 합계에서 제외해요.
+            잠을 청했지만 잠들지 못하고 일어난 구간이에요. 수면시간 합계에서
+            제외해요.
           </p>
         )}
         <label>

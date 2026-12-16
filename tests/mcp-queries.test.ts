@@ -34,7 +34,12 @@ test("invalid dates, excessive ranges, paging and future CPAP fail before queryi
 test("MCP reads bounded periods without notes, changes or trash", async (t) => {
   const pg = new PGlite();
   try {
-    for (const migration of ["001-initial", "002-cpap", "003-insomnia"]) {
+    for (const migration of [
+      "001-initial",
+      "002-cpap",
+      "003-insomnia",
+      "004-timezone",
+    ]) {
       const path = new URL(`../db/${migration}.sql`, import.meta.url);
       await pg.exec(await readFile(path, "utf8"));
     }
@@ -109,11 +114,15 @@ test("MCP reads bounded periods without notes, changes or trash", async (t) => {
           version: 1,
           start: "2026-12-30T22:00:00.000+09:00",
           end: "2026-12-31T06:00:00.000+09:00",
+          timezone: "Asia/Seoul",
+          localStart: "2026-12-30T22:00:00.000+09:00",
+          localEnd: "2026-12-31T06:00:00.000+09:00",
           type: "night",
           attributedDate: "2026-12-31",
           durationMinutes: 480,
         });
         assert.equal(result.sessions[0].end, null);
+        assert.equal(result.sessions[0].localEnd, null);
         assert.equal(result.sessions[0].durationMinutes, null);
         assert.equal(result.sessions[0].attributedDate, "2027-01-01");
         assert.equal(result.nextOffset, null);
@@ -153,6 +162,46 @@ test("MCP reads bounded periods without notes, changes or trash", async (t) => {
         assert.equal(last.sessions[0].start, "2026-10-01T00:00:00.000+09:00");
       },
     );
+
+    await t.test("a skipped local day has no interval to list", async () => {
+      await pg.exec(`
+        INSERT INTO sleep_sessions (id, started_at, ended_at, timezone)
+        VALUES (gen_random_uuid(), '2011-12-29 23:30-10', '2011-12-31 00:30+14', 'Pacific/Apia')
+      `);
+      for (const day of ["29", "30", "31"]) {
+        const result = await sleepSessions({ from: "2011-12-" + day }, now, db);
+        assert.equal(result.sessions.length, day === "30" ? 0 : 1);
+      }
+    });
+
+    await t.test("local dates cover extreme offsets and repeated hours", async () => {
+      await pg.exec(`
+        INSERT INTO sleep_sessions (id, started_at, ended_at, timezone, sleep_type) VALUES
+          (gen_random_uuid(), '2026-01-01 12:00+14', '2026-01-01 13:00+14', 'Pacific/Kiritimati', 'night'),
+          (gen_random_uuid(), '2026-01-02 11:30-11', '2026-01-02 12:00-11', 'Pacific/Pago_Pago', 'insomnia'),
+          (gen_random_uuid(), '2026-01-02 12:00-11', '2026-01-02 13:45-11', 'Pacific/Pago_Pago', 'insomnia'),
+          (gen_random_uuid(), '2026-11-01 01:45-04', '2026-11-01 01:15-05', 'America/New_York', 'nap'),
+          (gen_random_uuid(), '2026-11-01 23:30-05', '2026-11-02 00:00-05', 'America/New_York', 'nap');
+      `);
+      const summary = await sleepSummary({ from: "2026-01-02" }, now, db);
+      assert.deepEqual(summary.daily, [
+        { date: "2026-01-02", sleepMinutes: 60, insomniaMinutes: 30 },
+      ]);
+      assert.equal(summary.totalInsomniaMinutes, 30);
+      const day = await sleepSessions({ from: "2026-11-01" }, now, db);
+      assert.equal(day.sessions.length, 2);
+      assert.equal(day.sessions[0].start, "2026-11-02T13:30:00.000+09:00");
+      assert.equal(day.sessions[0].attributedDate, "2026-11-02");
+      assert.partialDeepStrictEqual(day.sessions[1], {
+        timezone: "America/New_York",
+        localStart: "2026-11-01T01:45:00.000-04:00",
+        localEnd: "2026-11-01T01:15:00.000-05:00",
+        attributedDate: "2026-11-01",
+        durationMinutes: 30,
+      });
+      const nextDay = await sleepSessions({ from: "2026-11-02" }, now, db);
+      assert.equal(nextDay.sessions.length, 0);
+    });
 
     await t.test(
       "CPAP uses calendar days through today and counts absent days as zero",

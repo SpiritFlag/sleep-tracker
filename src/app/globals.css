@@ -163,6 +163,24 @@ main {
   align-items: center;
   gap: 9px;
 }
+.intro-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.intro-actions .timezone {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  width: 100%;
+  font-size: 10px;
+}
+.intro-actions .timezone select {
+  width: 175px;
+  max-width: 56%;
+  margin-top: 0;
+  padding: 7px 9px;
+}
 .button {
   border: 1px solid var(--line);
   background: var(--panel);
@@ -630,7 +648,9 @@ h2 {
 }
 .record-meta {
   display: flex;
-  gap: 15px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+  gap: 5px 15px;
   color: var(--muted);
   font-size: 10px;
   margin-top: 8px;
@@ -811,7 +831,9 @@ footer i {
   font-size: 10px;
   color: var(--muted);
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
 }
 .timeline-track {
   position: relative;
@@ -835,6 +857,12 @@ footer i {
   overflow: hidden;
   text-align: center;
   min-width: 3px;
+  container-type: inline-size;
+}
+@container (width < 70px) {
+  .sleep-block span {
+    display: none;
+  }
 }
 .sleep-block span {
   font-size: 9px;
@@ -1057,6 +1085,9 @@ textarea {
   .intro-actions {
     width: 100%;
   }
+  .intro-actions .timezone {
+    justify-content: space-between;
+  }
   .intro-actions > .button {
     flex: 1;
   }
@@ -1196,7 +1227,7 @@ textarea {
   }
   .record-meta {
     font-size: 9px;
-    gap: 10px;
+    gap: 4px 10px;
   }
   .arrow {
     padding: 0 2px;
@@ -1224,6 +1255,8 @@ textarea {
   }
   .running-panel > div:nth-child(2) {
     flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .running-panel strong {
     font-size: 12px;
@@ -1283,7 +1316,20 @@ textarea {
     font-size: 9px;
   }
   .editor {
-    padding: 24px 20px;
+    padding: 20px;
+  }
+  .editor .muted {
+    margin-bottom: 14px;
+  }
+  .editor label {
+    margin-top: 12px;
+  }
+  .editor textarea {
+    height: 76px;
+  }
+  .editor .form-actions {
+    margin-top: 14px;
+    padding-top: 12px;
   }
   .form-grid {
     grid-template-columns: 1fr;

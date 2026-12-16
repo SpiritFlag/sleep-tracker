@@ -10,8 +10,10 @@ import {
   attributedDate,
   dailyTotals,
   dateKey,
+  DEFAULT_TIMEZONE,
   duration,
-  KST,
+  localIso,
+  overlapsLocalDates,
   stats,
 } from "./sleep";
 import { database, session, type Database } from "./store";
@@ -36,15 +38,20 @@ const minutes = (ms: number | null) => (ms === null ? null : ms / 60_000);
 
 export async function sleepSummary(args: Range, now: number, db?: Database) {
   const { from, to } = dateRange(args, attributedDate(now), 366);
-  // Each attributed day starts at noon KST on the preceding calendar date.
+  // Cover all possible local noons, then use the same timezone rules as the web.
   const { rows } = await (db ?? database()).query(
-    `SELECT id, started_at, ended_at, sleep_type, version
+    `SELECT id, started_at, ended_at, timezone, sleep_type, version
        FROM sleep_sessions
       WHERE deleted_at IS NULL AND ended_at IS NOT NULL
         AND started_at >= $1 AND started_at < $2`,
-    [`${addDays(from, -1)}T12:00:00+09:00`, `${to}T12:00:00+09:00`],
+    [`${addDays(from, -1)}T12:00:00+14:00`, `${to}T12:00:00-12:00`],
   );
-  const sessions = rows.map((row) => session({ ...row, note: "" }));
+  const sessions = rows
+    .map((row) => session({ ...row, note: "" }))
+    .filter((s) => {
+      const day = attributedDate(s.start, s.timezone);
+      return day >= from && day <= to;
+    });
   const summary = stats(sessions, from, to);
   const days = dailyTotals(sessions);
   const insomnia = Array.from(days.values()).reduce(
@@ -77,10 +84,6 @@ export async function sleepSummary(args: Range, now: number, db?: Database) {
   };
 }
 
-function localTimestamp(iso: string) {
-  return new Date(Date.parse(iso) + KST).toISOString().replace("Z", "+09:00");
-}
-
 const pageSize = 50;
 
 export async function sleepSessions(
@@ -93,37 +96,38 @@ export async function sleepSessions(
   if (!Number.isSafeInteger(offset) || offset < 0)
     throw new QueryInputError("offset은 0 이상의 정수여야 합니다.");
   const { rows } = await (db ?? database()).query(
-    `SELECT id, started_at, ended_at, sleep_type, version
+    `SELECT id, started_at, ended_at, timezone, sleep_type, version
        FROM sleep_sessions
       WHERE deleted_at IS NULL AND started_at < $2
         AND (ended_at > $1 OR (ended_at IS NULL AND $1 <= $3::timestamptz))
-      ORDER BY started_at DESC, id
-      LIMIT $4 OFFSET $5`,
+      ORDER BY started_at DESC, id`,
     [
-      `${from}T00:00:00+09:00`,
-      `${addDays(to, 1)}T00:00:00+09:00`,
+      `${from}T00:00:00+14:00`,
+      `${addDays(to, 1)}T00:00:00-12:00`,
       new Date(now).toISOString(),
-      pageSize + 1,
-      offset,
     ],
   );
+  // Match [start, end) in each record's calendar before paginating.
+  const sessions = rows
+    .map((row) => session({ ...row, note: "" }))
+    .filter((s) => overlapsLocalDates(s, from, to, now));
   return {
     from,
     to,
     offset,
-    nextOffset: rows.length > pageSize ? offset + pageSize : null,
-    sessions: rows.slice(0, pageSize).map((row) => {
-      const s = session({ ...row, note: "" });
-      return {
-        id: s.id,
-        version: s.version,
-        start: localTimestamp(s.start),
-        end: s.end ? localTimestamp(s.end) : null,
-        type: s.type,
-        attributedDate: attributedDate(s.start),
-        durationMinutes: s.end ? minutes(duration(s)) : null,
-      };
-    }),
+    nextOffset: sessions.length > offset + pageSize ? offset + pageSize : null,
+    sessions: sessions.slice(offset, offset + pageSize).map((s) => ({
+      id: s.id,
+      version: s.version,
+      start: localIso(s.start),
+      end: s.end ? localIso(s.end) : null,
+      timezone: s.timezone ?? DEFAULT_TIMEZONE,
+      localStart: localIso(s.start, s.timezone),
+      localEnd: s.end ? localIso(s.end, s.timezone) : null,
+      type: s.type,
+      attributedDate: attributedDate(s.start, s.timezone),
+      durationMinutes: s.end ? minutes(duration(s)) : null,
+    })),
   };
 }
 

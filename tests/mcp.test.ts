@@ -217,7 +217,12 @@ test("ChatGPT and Muse manage sleep and daily CPAP usage through authenticated M
   const now = Date.parse("2026-12-15T14:00:00+09:00");
   const pg = new PGlite();
   t.after(() => pg.close());
-  for (const migration of ["001-initial", "002-cpap", "003-insomnia"]) {
+  for (const migration of [
+    "001-initial",
+    "002-cpap",
+    "003-insomnia",
+    "004-timezone",
+  ]) {
     await pg.exec(
       await readFile(
         new URL(`../db/${migration}.sql`, import.meta.url),
@@ -381,6 +386,7 @@ test("ChatGPT and Muse manage sleep and daily CPAP usage through authenticated M
     for (const [name, args] of [
       ["create_sleep_session", { ...draft, ownerId: "user_Other" }],
       ["create_sleep_session", { ...draft, action: "purge" }],
+      ["create_sleep_session", { ...draft, timezone: "Asia/Kuala_Lumpur" }],
       ["create_sleep_session", { start: draft.start }],
       ["trash_sleep_session", { ...target, action: "purge" }],
       ["trash_sleep_session", { id }],
@@ -414,6 +420,46 @@ test("ChatGPT and Muse manage sleep and daily CPAP usage through authenticated M
       [id],
     );
     assert.deepEqual(stored.rows, [{ note: "private memo", trashed: true }]);
+    const travel = await client.callTool({
+      name: "create_sleep_session",
+      arguments: {
+        start: "2026-12-14T11:30:00+08:00",
+        end: "2026-12-14T12:10:00+08:00",
+        timezone: "Asia/Kuala_Lumpur",
+      },
+    });
+    assert.equal(travel.isError, undefined);
+    const travelRef = z
+      .object({ id: z.uuid(), version: z.literal(1) })
+      .parse(travel.structuredContent);
+    const localDay = { from: "2026-12-14" };
+    const localList = await client.callTool({
+      name: "list_sleep_sessions",
+      arguments: localDay,
+    });
+    assert.partialDeepStrictEqual(localList.structuredContent, {
+      sessions: [
+        {
+          ...travelRef,
+          timezone: "Asia/Kuala_Lumpur",
+          start: "2026-12-14T12:30:00.000+09:00",
+          end: "2026-12-14T13:10:00.000+09:00",
+          localStart: "2026-12-14T11:30:00.000+08:00",
+          localEnd: "2026-12-14T12:10:00.000+08:00",
+          attributedDate: "2026-12-14",
+          durationMinutes: 40,
+        },
+      ],
+    });
+    const localSummary = await client.callTool({
+      name: "get_sleep_summary",
+      arguments: localDay,
+    });
+    assert.partialDeepStrictEqual(localSummary.structuredContent, {
+      totalSleepMinutes: 40,
+      recordedDays: 1,
+    });
+    await client.callTool({ name: "trash_sleep_session", arguments: travelRef });
     fail = true;
     for (const [name, args] of [
       ["get_cpap_month", {}],

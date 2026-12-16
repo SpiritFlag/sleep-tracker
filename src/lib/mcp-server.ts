@@ -13,6 +13,7 @@ import {
   sleepSessions,
   sleepSummary,
 } from "./mcp-queries";
+import { DEFAULT_TIMEZONE } from "./sleep";
 import type { Database } from "./store";
 
 const oauth = { securitySchemes: [{ type: "oauth2", scopes: ["profile"] }] };
@@ -48,7 +49,7 @@ export function createSleepMcpHandler(db?: Database, clock = Date.now) {
         throw new Error("Owner authentication required");
       const now = clock();
       const data = {
-        timeZone: "Asia/Seoul",
+        timeZone: DEFAULT_TIMEZONE,
         asOf: new Date(now).toISOString(),
         ...(await operation(now)),
       };
@@ -73,7 +74,7 @@ export function createSleepMcpHandler(db?: Database, clock = Date.now) {
           ...readOnly,
           title: "수면과 불면 요약",
           description:
-            "완료된 기록의 귀속일별 수면·불면 시간과 기간 통계를 분 단위로 조회한다. 기본은 현재 귀속일까지 7일, 최대 366일. 미기록일은 null이며 기록일 평균에서 제외된다. 불면만 기록한 날의 수면은 0분이다.",
+            "각 기록의 현지 시작 시각이 정오 전이면 그날, 정오부터는 다음 날에 귀속한다. 완료된 기록의 귀속일별 수면·불면 시간과 기간 통계를 실제 경과 분으로 조회한다. 기본은 한국 시각의 현재 귀속일까지 7일, 최대 366일. 미기록일은 null이며 기록일 평균에서 제외된다. 불면만 기록한 날의 수면은 0분이다.",
           inputSchema: z.strictObject(range),
         },
         (args, ctx) =>
@@ -86,7 +87,7 @@ export function createSleepMcpHandler(db?: Database, clock = Date.now) {
           ...readOnly,
           title: "실제 취침·기상 시각과 불면 기록",
           description:
-            "한국 달력 날짜에 걸친 수면·불면 구간을 최근 순으로 조회한다. 기본은 오늘까지 7일, 최대 31일. 자정을 넘는 구간은 원래 시각을 유지하고 진행 중이면 종료와 소요 시간은 null이다. 다음 50건은 같은 기간과 nextOffset으로 조회한다.",
+            "기록별 현지 달력 날짜에 걸친 수면·불면을 최근 순으로 조회한다. 기본은 한국 시각의 오늘까지 7일, 최대 31일. timezone은 기록의 IANA 시간대, localStart·localEnd는 현지 시각, attributedDate는 현지 정오 기준 귀속일이다. 기존 start·end는 한국 시각이다. 진행 중이면 종료와 소요 시간은 null이다. 다음 50건은 같은 기간과 nextOffset으로 조회한다.",
           inputSchema: z.strictObject({
             ...range,
             offset: z
@@ -105,7 +106,7 @@ export function createSleepMcpHandler(db?: Database, clock = Date.now) {
         {
           title: "수면·불면 기록 추가",
           description:
-            "사용자가 요청한 수면 또는 불면 구간 한 건을 저장한다. 날짜는 귀속일로 바꾸지 말고 실제 시작·종료 시각을 사용한다. 기존 구간과 겹치거나 미래 시각이면 저장하지 않는다.",
+            "사용자가 요청한 수면 또는 불면 구간 한 건을 저장한다. 실제 현지 날짜와 시각을 입력한다. 해외에서는 timezone과 각 시각에 맞는 UTC 오프셋을 함께 지정한다. 예를 들어 Asia/Kuala_Lumpur에서 2026-12-14T23:00:00+08:00부터 2026-12-15T07:00:00+08:00까지다. 기존 구간과 겹치거나 미래 시각이면 저장하지 않는다.",
           inputSchema: z.strictObject({
             start: instant.describe(
               "시작 시각. UTC 오프셋 또는 Z가 있는 ISO 8601 형식. 예시 2026-12-15T23:00:00+09:00",
@@ -114,6 +115,12 @@ export function createSleepMcpHandler(db?: Database, clock = Date.now) {
               .nullable()
               .describe(
                 "종료 시각. 사용자가 진행 중 수면을 시작할 때만 null을 지정한다. 불면은 종료 시각이 필요하다.",
+              ),
+            timezone: z
+              .string()
+              .optional()
+              .describe(
+                "기록의 IANA 시간대. 생략 시 기존처럼 Z나 오프셋이 있는 절대 시각을 Asia/Seoul로 기록한다. 지정 시 시작·종료 각각의 현지 오프셋과 일치해야 한다. 서머타임 전환 시 두 오프셋이 다를 수 있다.",
               ),
             type: z
               .enum(["unspecified", "night", "nap", "insomnia"])
@@ -202,9 +209,9 @@ export function createSleepMcpHandler(db?: Database, clock = Date.now) {
       );
     },
     {
-      serverInfo: { name: "sleep-tracker", version: "1.2.0" },
+      serverInfo: { name: "sleep-tracker", version: "1.3.0" },
       instructions:
-        "소유자의 수면·불면과 양압기 사용시간을 조회한다. 수면 기록 추가·휴지통 이동과 양압기 사용시간 저장·수정은 사용자가 요청한 경우에만 실행한다. 실제 취침·기상 시각과 삭제 대상은 list_sleep_sessions로 확인한다. 삭제한 기록은 웹 휴지통에서 복구할 수 있다. 한국 시각 정오부터 시작한 수면은 다음 날에 귀속한다. 수면 합계에서 불면과 진행 중인 기록은 제외한다. 미기록일을 잠을 안 잔 날로 해석하지 않는다. 양압기는 한국 시각의 실제 사용일별 총 분을 저장한다. 양압기 월 기준은 사용자가 정한 하루 120분이며 보험 적용 여부를 판정하지 않는다.",
+        "소유자의 수면·불면과 양압기 사용시간을 조회한다. 수면 기록 추가·휴지통 이동과 양압기 사용시간 저장·수정은 사용자가 요청한 경우에만 실행한다. 실제 취침·기상 시각과 삭제 대상은 list_sleep_sessions로 확인한다. 삭제한 기록은 웹 휴지통에서 복구할 수 있다. 각 기록의 현지 정오부터 시작한 수면은 다음 날에 귀속한다. 해외 수면은 timezone에 IANA 시간대를 지정하고 각 시각의 UTC 오프셋을 붙인다. 현지 취침·기상 시각은 localStart와 localEnd로 확인한다. 수면 합계에서 불면과 진행 중인 기록은 제외한다. 미기록일을 잠을 안 잔 날로 해석하지 않는다. 양압기는 한국 시각의 실제 사용일별 총 분을 저장한다. 양압기 월 기준은 사용자가 정한 하루 120분이며 보험 적용 여부를 판정하지 않는다.",
       maxSubscriptions: 0,
     },
   );

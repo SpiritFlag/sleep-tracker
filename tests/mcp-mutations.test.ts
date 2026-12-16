@@ -21,6 +21,17 @@ const interval = {
 test("invalid MCP writes fail before database access", async () => {
   const db: Database = { query: async () => assert.fail("unexpected query") };
   for (const args of [
+    { ...interval, timezone: "Invalid/City" },
+    { ...interval, timezone: "+09:00" },
+    { ...interval, timezone: "" },
+    { ...interval, timezone: "Asia/Kuala_Lumpur" },
+    { ...interval, timezone: "Asia/Seoul", start: "2026-12-15T14:00:00Z" },
+    { ...interval, timezone: "Asia/Seoul", end: "2026-12-16T06:00:00+08:00" },
+    {
+      timezone: "America/New_York",
+      start: "2026-03-08T02:30:00-05:00",
+      end: null,
+    },
     { ...interval, start: "2026-12-15T23:00:00" },
     { ...interval, end: "2026-12-16T06:00:00" },
     { ...interval, start: "2026-02-30T00:00:00Z" },
@@ -75,7 +86,12 @@ test("Postgres enforces overlap and version checks and preserves trashed MCP rec
   const pg = new PGlite();
   const db = pg as unknown as Database;
   try {
-    for (const migration of ["001-initial", "002-cpap", "003-insomnia"]) {
+    for (const migration of [
+      "001-initial",
+      "002-cpap",
+      "003-insomnia",
+      "004-timezone",
+    ]) {
       const path = new URL(`../db/${migration}.sql`, import.meta.url);
       await pg.exec(await readFile(path, "utf8"));
     }
@@ -84,6 +100,7 @@ test("Postgres enforces overlap and version checks and preserves trashed MCP rec
     assert.notEqual(added.id, forged.id);
     assert.deepEqual(added, { id: added.id, version: 1 });
     const [original] = await readSessions(db);
+    assert.equal(original.timezone, "Asia/Seoul");
     assert.equal(original.type, "unspecified");
     assert.equal(original.note, "");
     assert.equal(original.start, "2026-12-15T14:00:00.000Z");
@@ -169,6 +186,21 @@ test("Postgres enforces overlap and version checks and preserves trashed MCP rec
     await assert.rejects(trashSleepSession(edited, db), QueryInputError);
     await trashSleepSession({ id: added.id, version: 4 }, db);
     await createSleepSession(interval, now, db);
+    const dst = await createSleepSession(
+      {
+        timezone: "America/New_York",
+        start: "2026-11-01T01:45:00-04:00",
+        end: "2026-11-01T01:15:00-05:00",
+      },
+      now,
+      db,
+    );
+    const saved = (await readSessions(db)).find((row) => row.id === dst.id);
+    assert.partialDeepStrictEqual(saved, {
+      timezone: "America/New_York",
+      start: "2026-11-01T05:45:00.000Z",
+      end: "2026-11-01T06:15:00.000Z",
+    });
     assert.equal((await pg.query("SELECT * FROM cpap_daily")).rows.length, 0);
   } finally {
     await pg.close();

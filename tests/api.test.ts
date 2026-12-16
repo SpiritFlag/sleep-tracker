@@ -139,3 +139,23 @@ test("DB overlap, stale version and unavailable errors are safe and actionable",
     assert.equal(r.headers.get("cache-control"), "private, no-store");
   }
 });
+
+test("web API validates IANA names while accepting UTC instants in any selected zone", async () => {
+  const validZone = { ...valid, timezone: "Asia/Kuala_Lumpur" };
+  assert.deepEqual(
+    validateMutation(validZone, Date.parse("2026-12-01T00:00:00Z")),
+    validZone,
+  );
+  for (const timezone of ["", "Europe/Unknown", "+09:00", null]) {
+    const response = await handle(post({ ...valid, timezone }), {
+      authorize: async () => "owner",
+      origin: "https://sleep.example",
+      db: {
+        query: async () =>
+          assert.fail("invalid time zone reached the database"),
+      },
+    });
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /시간대/);
+  }
+});
